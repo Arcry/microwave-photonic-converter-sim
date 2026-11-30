@@ -84,67 +84,113 @@ def bias_error_ratio(beta1, bias_err):
     return abs(np.tan(np.pi * bias_err)) * jv(1, 2 * beta1) / jv(2, 2 * beta1)
 
 
-# ---------- многотоновая аналитика (МЦМ1 в нуле, K тонов на МЦМ2) ----------
-def multitone_products(beta_i, betas, fcs):
-    """Продукты МЦМ2 на K тонах и их амплитуды линии на выходе (ед. R*E0^2/4).
+# ---------- многотоновая аналитика (МЦМ1 около нуля, K тонов на МЦМ2) ----------
+def multitone_products(beta_i, betas, fcs, bias1_err=0.0, bias2_err=0.0):
+    """Продукты МЦМ2 на K тонах и их амплитуды линий на выходе (ед. R*E0^2/4).
 
-    Разложение Якоби-Ангера по каждому тону; |T2|^2 = 1/2[1 - sin(2 sum beta_k sin th_k)].
-    Амплитуда линии на выходе ветки = J2(2 beta_i) * A, где A = 2 prod_k J_{n_k}(2 beta_k):
+    Интенсивность ветки = (R E0^2/4) A1 A2, A1 = 1 - cos 2d1 cos(2 b_i sin th_i) + sin 2d1 sin(2 b_i sin th_i),
+    A2 = 1 - sin(Phi + 2 d2), Phi = 2 sum b_k sin th_k; d = pi*bias_err/2 (bias_err — доля Vpi, как в
+    `model.mzm_field`). Разложение Якоби-Ангера по каждому тону. Продукт A2 нечётного суммарного
+    порядка (тон, IM3, тройной) входит с множителем cos 2d2, чётного (2f_ck, f_ca +- f_cb; только при
+    bias2_err != 0) — с sin 2d2. Продукт p даёт на выходе линии 2f_i +- p (множитель 2 J2(2 b_i) cos 2d1)
+    и f_i +- p (множитель 2 J1(2 b_i) sin 2d1); при bias1_err = bias2_err = 0 — прежний результат:
+    амплитуда линии на выходе = J2(2 beta_i) * A, где A = 2 prod_k J_{n_k}(2 beta_k):
       - тон f_ck:               2 J1(2b_k) prod_{j!=k} J0 (линия на 2f_i±f_ck и сам тон: [1-J0(2b_i)]*A);
       - IM3 2f_ca - f_cb:       2 J2(2b_a) J1(2b_b) prod_{others} J0;
-      - тройной f_ca+f_cb-f_cc: 2 J1(2b_a) J1(2b_b) J1(2b_c) prod_{others} J0.
-    Возвращает list dict(name, kind, p_GHz, amp), где p — частота продукта во входной полосе, amp —
-    амплитуда каждой из линий 2f_i±p (kind: 'tone' | 'im3' | 'tri').
+      - тройной f_ca+f_cb-f_cc: 2 J1(2b_a) J1(2b_b) J1(2b_c) prod_{others} J0;
+      - 2f_ck (чётный):         2 J2(2b_k) prod_{others} J0;
+      - f_ca +- f_cb (чётные):  2 J1(2b_a) J1(2b_b) prod_{others} J0.
+    Возвращает list dict(name, kind, p_GHz, amp, amp_fi, amp_dir, prod): p — частота продукта во входной
+    полосе, prod — произведение функций Бесселя продукта с множителем cos/sin 2d2 (линия порядка n
+    по гетеродину имеет амплитуду 2 J_n(2 b_i) cos|sin 2d1 * prod), amp — амплитуда каждой из линий 2f_i±p, amp_fi — каждой из линий f_i±p, amp_dir — линии
+    самого продукта p (прямое просачивание: [1 - cos 2d1 J0(2b_i)]*A) (kind: 'tone' | 'im3' | 'tri' и
+    при bias2_err != 0 — 'h2' | 'sum' | 'diff').
     """
     K = len(betas)
+    d1, d2 = np.pi * bias1_err / 2, np.pi * bias2_err / 2
+    c1, s1, c2, s2 = np.cos(2 * d1), np.sin(2 * d1), np.cos(2 * d2), np.sin(2 * d2)
     b2 = [2 * b for b in betas]
     j0 = [jv(0, x) for x in b2]
     j1 = [jv(1, x) for x in b2]
     j2 = [jv(2, x) for x in b2]
-    g = 2 * jv(2, 2 * beta_i)
+    g = 2 * jv(2, 2 * beta_i) * c1          # множитель линий 2f_i +- p
+    h = 2 * jv(1, 2 * beta_i) * s1          # множитель линий f_i +- p
+    d0 = 1 - c1 * jv(0, 2 * beta_i)         # множитель прямых линий p
 
     def others(excl):
         return float(np.prod([j0[m] for m in range(K) if m not in excl]))
 
     out = []
+
+    def add(name, kind, p, prod, par):
+        prod = abs(c2 if par == "odd" else s2) * prod
+        out.append(dict(name=name, kind=kind, p_GHz=p, amp=abs(g * prod), amp_fi=abs(h * prod),
+                        amp_dir=abs(d0 * 2 * prod), prod=prod))
+
     for k in range(K):
-        out.append(dict(name=f"tone(c{k + 1})", kind="tone", p_GHz=fcs[k], amp=abs(g * j1[k] * others({k}))))
+        add(f"tone(c{k + 1})", "tone", fcs[k], j1[k] * others({k}), "odd")
     for a in range(K):
         for b in range(K):
             if a != b:
-                out.append(dict(name=f"im3(2c{a + 1}-c{b + 1})", kind="im3", p_GHz=2 * fcs[a] - fcs[b],
-                                amp=abs(g * j2[a] * j1[b] * others({a, b}))))
+                add(f"im3(2c{a + 1}-c{b + 1})", "im3", 2 * fcs[a] - fcs[b], j2[a] * j1[b] * others({a, b}), "odd")
     for a in range(K):
         for b in range(a + 1, K):
             for c in range(K):
                 if c not in (a, b):
-                    out.append(dict(name=f"im3(c{a + 1}+c{b + 1}-c{c + 1})", kind="tri",
-                                    p_GHz=fcs[a] + fcs[b] - fcs[c],
-                                    amp=abs(g * j1[a] * j1[b] * j1[c] * others({a, b, c}))))
+                    add(f"im3(c{a + 1}+c{b + 1}-c{c + 1})", "tri", fcs[a] + fcs[b] - fcs[c],
+                        j1[a] * j1[b] * j1[c] * others({a, b, c}), "odd")
+    if bias2_err != 0:
+        for k in range(K):
+            add(f"h2(2c{k + 1})", "h2", 2 * fcs[k], j2[k] * others({k}), "even")
+        for a in range(K):
+            for b in range(a + 1, K):
+                prod = j1[a] * j1[b] * others({a, b})
+                add(f"sum(c{a + 1}+c{b + 1})", "sum", fcs[a] + fcs[b], prod, "even")
+                add(f"diff(c{a + 1}-c{b + 1})", "diff", abs(fcs[a] - fcs[b]), prod, "even")
     return out
 
 
-def lines_multitone(beta_i, betas, k, fcs, f_i, sideband="lower"):
-    """Амплитуды линий ветки (МЦМ1 в нуле) для несущей k: имя -> (f_ГГц, амплитуда), ед. R*E0^2/4.
+def lines_multitone(beta_i, betas, k, fcs, f_i, sideband="lower", bias1_err=0.0, bias2_err=0.0, comps=None):
+    """Амплитуды линий ветки для несущей k: имя -> (f_ГГц, амплитуда), ед. R*E0^2/4.
 
-    Ключи: 'DC', '2fi', 'fc' (прямое просачивание несущей k), 'out' (полезная линия по боковой
-    маршрута) и по одной записи на каждый продукт IM3/тройной (частота — после переноса).
-    При K = 1 'out' совпадает с lines_null['2fi±fc'], 'fc' — с lines_null['fc'].
+    Ключи: 'DC', 'fi', '2fi', 'fc' (прямое просачивание несущей k), 'out' (полезная линия по боковой
+    маршрута), 'fi+fc' и 'fi-fc' (линии f_i ± f_ck, ненулевые при bias1_err != 0), '2fi+fc' и '2fi-fc'
+    (обе боковые) и по одной записи на каждый продукт IM3/тройной/чётный (частота — после переноса:
+    для боковой маршрута, как у 'out'). При K = 1 'out' совпадает с lines_null['2fi±fc'], 'fc' — с
+    lines_null['fc']. Уходы смещения МЦМ1 и МЦМ2 (bias1_err, bias2_err — доли Vpi) — см.
+    `multitone_products`; множитель sin 2d2 при ненулевом bias2_err меняет и среднее A2:
+    D2 = 1 - sin 2d2 prod_k J0(2 beta_k) (на 'DC', 'fi', '2fi').
+    comps — полосы компонентов: beta_i -> beta_i |H_мцм1(f_i)|, beta_k -> beta_k |H_мцм2(f_ck)|, линия
+    умножается на |H_фд(f_линии)|; тогда возвращается (lines, approx), approx=True, если WDM не ideal
+    (как у `expected_lines`). Без comps возвращается один словарь.
     """
-    prods = multitone_products(beta_i, betas, fcs)
+    if comps is not None:
+        beta_i = beta_i * np.abs(comps.mzm1_rf.H(np.array([f_i * 1e9])))[0]
+        betas = [b * np.abs(comps.mzm2_rf.H(np.array([f * 1e9])))[0] for b, f in zip(betas, fcs)]
+    prods = multitone_products(beta_i, betas, fcs, bias1_err, bias2_err)
     tone = next(p for p in prods if p["name"] == f"tone(c{k + 1})")
 
     def xfer(p):
         return abs(2 * f_i - p) if sideband == "lower" else 2 * f_i + p
 
-    d0 = 1 - jv(0, 2 * beta_i)
-    lines = {"DC": (0.0, d0), "2fi": (2 * f_i, 2 * jv(2, 2 * beta_i)),
-             "fc": (fcs[k], d0 * tone["amp"] / jv(2, 2 * beta_i)),
-             "out": (xfer(fcs[k]), tone["amp"])}
+    c1, s1 = np.cos(np.pi * bias1_err), np.sin(np.pi * bias1_err)
+    s2 = np.sin(np.pi * bias2_err)
+    D2 = 1 - s2 * float(np.prod([jv(0, 2 * b) for b in betas]))
+    d0 = 1 - c1 * jv(0, 2 * beta_i)
+    fck = fcs[k]
+    lines = {"DC": (0.0, d0 * D2), "fi": (f_i, abs(2 * jv(1, 2 * beta_i) * s1) * D2),
+             "2fi": (2 * f_i, 2 * jv(2, 2 * beta_i) * c1 * D2),
+             "fc": (fck, tone["amp_dir"]),
+             "out": (xfer(fck), tone["amp"]),
+             "fi+fc": (f_i + fck, tone["amp_fi"]), "fi-fc": (abs(f_i - fck), tone["amp_fi"]),
+             "2fi+fc": (2 * f_i + fck, tone["amp"]), "2fi-fc": (abs(2 * f_i - fck), tone["amp"])}
     for p in prods:
         if p["kind"] != "tone":
             lines[p["name"]] = (xfer(p["p_GHz"]), p["amp"])
-    return lines
+    if comps is None:
+        return lines
+    out = {n: (f, float(a * np.abs(comps.pd.H(np.array([f * 1e9])))[0])) for n, (f, a) in lines.items()}
+    return out, not comps.wdm.is_ideal
 
 
 def ci_multitone(beta_i, betas, k, fcs, f_i, sideband="lower", tol_GHz=1e-6):
@@ -157,3 +203,198 @@ def ci_multitone(beta_i, betas, k, fcs, f_i, sideband="lower", tol_GHz=1e-6):
     I2 = [a ** 2 for n, (f, a) in lines.items() if n.startswith("im3(") and abs(f - fo) < tol_GHz]
     I = float(np.sqrt(sum(I2)))
     return dict(ci_dB=float(20 * np.log10(C / I)) if I > 0 else float("inf"), C=float(C), I=I, n=len(I2))
+
+
+# ---------- огибающая модель и шумовые вклады ----------
+def envelope_model(x, beta_m):
+    """Огибающая линии на выходе ветки по огибающей x входной полосы: 2 J1(2 beta_m |x|) exp(j arg x).
+
+    x — композитная огибающая с mean|x|^2 = 1 (как в `signals.make_multicarrier_baseband`), beta_m —
+    индекс по RMS. Множитель ветки (2 J2(2 beta_1) и т. п.) не входит.
+    """
+    return 2 * jv(1, 2 * beta_m * np.abs(x)) * np.exp(1j * np.angle(x))
+
+
+def _envelope_slot_power(x, fs, sps, f0_GHz, bw_GHz):
+    """Мощность комплексной огибающей в окне f0 ± bw/2 (Welch, окно 16 символов, как `interference._psd`)."""
+    from scipy import signal
+
+    from .spectra import band_power
+
+    f, p = signal.welch(x, fs=fs, nperseg=min(16 * sps, len(x)), return_onesided=False)
+    return band_power(f / 1e9, p, f0_GHz, bw_GHz)
+
+
+def ci_envelope(plan, sim, tx, i):
+    """C/I ветки i по огибающей модели: определения `interference.ci_runs` на огибающих.
+
+    P1 — мощность огибающей модели в слоте несущей (окно (1+alpha)*Rs) при всех несущих; P2 — то же
+    при обнулённой несущей k (без перенормировки остальных); C = P1 - P2. ACI — мощность в слоте у
+    линейной модели 2 beta_m x (несущая k обнулена), IMD = max(P2 - ACI, 0). Линий гетеродина нет
+    (P0 = 0). tx — MultiBaseband без обнулённых несущих. Возвращает dict: carrier, P1, P2, ACI, IMD,
+    ci_dB (C/P2), ci_aci_dB, ci_imd_dB (дБ; все три ограничены 100 дБ, как `cap` в `ci_runs(split=True)`).
+    """
+    from .params import resolve_sps
+
+    k = plan.routes[i].carrier
+    sps = resolve_sps(plan, sim)
+    fs = sps * sim.Rs * 1e9
+    bw = (1 + sim.alpha_eff) * sim.Rs
+    f0 = plan.carriers[k].f_GHz - plan.f_mid()           # слот несущей в композите (центр — f_mid)
+    t = np.arange(len(tx.x)) / fs
+    x2 = tx.x - tx.a[k] * tx.carriers[k].x * np.exp(2j * np.pi * f0 * 1e9 * t)
+    P1 = _envelope_slot_power(envelope_model(tx.x, sim.beta_m), fs, sps, f0, bw)
+    P2 = _envelope_slot_power(envelope_model(x2, sim.beta_m), fs, sps, f0, bw)
+    aci = _envelope_slot_power(2 * sim.beta_m * x2, fs, sps, f0, bw)
+    C = max(P1 - P2, 1e-300)
+    imd = max(P2 - aci, 0.0)
+    cap = lambda v: float(10 * np.log10(C / max(v, C * 1e-10)))   # noqa: E731  (потолок 100 дБ)
+    return dict(carrier=k, P1=P1, P2=P2, ACI=aci, IMD=imd, ci_dB=cap(P2),
+                ci_aci_dB=cap(aci), ci_imd_dB=cap(imd))
+
+
+def _mzm_kappa(er_dB):
+    """Множитель гармоник интенсивности МЦМ при конечном ER: |T|^2 = 1/2 [1 - kappa cos(...)], kappa = (e-1)/(e+1)."""
+    if er_dB is None:
+        return 1.0
+    e = 10 ** (er_dB / 10)
+    return float((e - 1) / (e + 1))
+
+
+def _lo_pn_noise(table, lines, f_out, rs, f_cut, block=None, h1=None, f_i=None):
+    """Мощность фазового шума гетеродина в слоте f_out ± Rs/2 (А^2, без множителя U), Гц.
+
+    Линия порядка n по гетеродину и амплитуды A на частоте f_l несёт n*phi(t): шум тока —
+    (n A)^2/4 * [S_phi(|f - f_l|) + S_phi(f + f_l)] (односторонняя СПМ тока; второй член — от зеркальной
+    линии -f_l, при белой полке он равен первому), S_phi = 2 * 10^(L/10) (L — таблица гетеродина,
+    за краями — крайние значения). Мощность в слоте — интеграл по слоту; отстройки |f - f_l| < f_cut
+    (разрешение записи) не считаются, а при заданном block (подстройка фазы блоками) спектр шума взвешивается
+    1 - sinc^2(d block / Rs). h1 — функция |H_мцм1|(f, Гц) (с f_i, ГГц): шум фазы гетеродина лежит на боковых
+    драйвера f_i +- d, поэтому спектр умножается на [|H(f_i + d)|^2 + |H(f_i - d)|^2] / (2 |H(f_i)|^2).
+    lines — список (f_l ГГц, n, A). Белая полка таблицы действует на все линии гетеродина, в том
+    числе на удалённые от слота (2f_i, 4f_i и их продукты).
+    """
+    from scipy.integrate import trapezoid
+
+    from .noise import interp_L
+
+    def s_int(a, b):                       # интеграл S_phi(|d|) по d из [a, b] с вырезом |d| < f_cut
+        tot = 0.0
+        for lo, hi in ((max(a, f_cut), b), (max(-b, f_cut), -a)):
+            if hi > lo:
+                d = np.geomspace(lo, hi, 400)
+                w = 1.0 if block is None else 1 - np.sinc(d * block / rs) ** 2
+                if h1 is not None:
+                    w = w * (h1(f_i * 1e9 + d) ** 2 + h1(f_i * 1e9 - d) ** 2) / (2 * h1(f_i * 1e9) ** 2)
+                tot += trapezoid(2 * 10 ** (interp_L(table, d) / 10) * w, d)
+        return tot
+
+    pw = 0.0
+    for fl, n, A in lines:
+        d, d_img = (f_out - fl) * 1e9, (f_out + fl) * 1e9      # положительная и зеркальная (-f_l) линии
+        pw += (n * A) ** 2 / 4 * (s_int(d - rs / 2, d + rs / 2) + s_int(d_img - rs / 2, d_img + rs / 2))
+    return pw
+
+
+def noise_contributions(cfg, i):
+    """Вклад каждого источника шума в SNR ветки i (дБ) по замкнутым формулам; имена — как у `budget.noise_budget`.
+
+    SNR = (A^2/2)/(N1 Rs): A — амплитуда полезной линии (`lines_multitone['out']`, с учётом полос, ER
+    и ухода смещения МЦМ1), N1 — односторонняя СПМ тока шума на частоте линии (А^2/Гц), Rs — шумовая
+    полоса согласованного фильтра. Источники (параметры не заданы в cfg.imp — как в `noise_budget`):
+      - 'input C/N + NF': C/N_eff = C/N - NF(Фрис) в полосе Rs по самой сильной несущей,
+        SNR = C/N_eff * (a_k/a_max)^2 (линейно по малому шуму);
+      - 'RIN + linewidth': ток умножается на 1 + eps, N1 = 10^(RIN/10) <I^2> (ширина линии в прямом
+        детектировании шума не даёт);
+      - 'PD shot + thermal': N1 = 2q(<I> + I_d) + 4kT/R_L (I_d = 5 нА, как в OptiCommPy);
+      - 'amplifier after PD': N1 = (F-1) 4kT/R_L, после полосы ФД;
+      - 'EDFA ASE': биения сигнал-спонтанное N1 = 4 R^2 P_s S_ASE и спонтанное-спонтанное (две
+        поляризации) N1 = 4 R^2 S_ASE^2 fs;
+      - 'LO phase noise (synth)', '... (DVB-S2, ref.)': линия порядка n по гетеродину несёт n*phi (линия
+        2f_i — 2 phi, то есть +6 дБ), `_lo_pn_noise`: сумма по всем линиям тока (n = 1…4, продукты и
+        сами 2f_i, 4f_i) шума (n A)^2/4 * [S_phi(|f - f_l|) + S_phi(f + f_l)] в слоте; подстройка фазы блоками
+        (вес 1 - sinc^2(d block/Rs), если block_symbols задана, иначе вырез отстроек ниже разрешения Rs/n_sym). Включает белую полку таблицы от всех
+        линий гетеродина, а не только фазовый шум самой полезной линии; спектр шума взвешен АЧХ МЦМ1 на боковых
+        драйвера f_i +- d (множитель [|H(f_i+d)|^2 + |H(f_i-d)|^2]/(2|H(f_i)|^2));
+      - 'drivers (OIP3, HD2)', 'bias drift (1 draw)': замкнутой формулы нет, значение None.
+    Среднее <I> и <I^2> — по независимым фазам гетеродина и тонов (многотоновое приближение). Входной
+    шум считается без учёта нелинейности МЦМ2 для шума; выходного BPF в формулах нет (как в бюджете).
+    """
+    from dataclasses import replace
+
+    from .noise import K_B, LO_PRESETS, n_ase, nf_cascade
+    from .params import resolve_sps
+    from .response import Response
+    from .signals import carrier_weights
+
+    plan, sim, imp, comps = cfg.plan, cfg.sim, cfg.imp, cfg.comps
+    k = plan.routes[i].carrier
+    a = carrier_weights(plan.carriers)
+    betas = list(sim.beta_m * a)
+    fcs = [c.f_GHz for c in plan.carriers]
+    fi, side = plan.f_lo_GHz[i], plan.routes[i].sideband
+    e1 = imp.bias_err                                          # уход МЦМ2 в формулах шума не учитывается
+    kap = _mzm_kappa(imp.er_dB)
+    rs = sim.Rs * 1e9
+    Q = 1.602176634e-19
+    T = sim.Tc + 273.15
+    loss = [10 ** (-d / 10) for d in imp.loss_dB]           # по мощности: МЦМ1, MUX, МЦМ2, DEMUX
+    P0 = 1e-3 * 10 ** (sim.P_dBm / 10)
+
+    # эффективные индексы (полосы МЦМ), множители интенсивности A1, A2 и их моменты по фазам
+    b1 = sim.beta1 * np.abs(comps.mzm1_rf.H(np.array([fi * 1e9])))[0]
+    bk = [b * np.abs(comps.mzm2_rf.H(np.array([f * 1e9])))[0] for b, f in zip(betas, fcs)]
+    c1 = np.cos(np.pi * e1)
+    pj04 = float(np.prod([jv(0, 4 * b) for b in bk]))
+    A1m = 1 - kap * c1 * jv(0, 2 * b1)
+    A2m = 1.0                                              # bias2_err = 0: среднее A2 равно 1
+    A1sq = 1 - 2 * kap * c1 * jv(0, 2 * b1) + kap ** 2 / 2 * (1 + np.cos(2 * np.pi * e1) * jv(0, 4 * b1))
+    A2sq = 1 + kap ** 2 / 2 * (1 - pj04)
+    comps_nopd = replace(comps, pd=Response())
+    amp, _ = lines_multitone(sim.beta1, betas, k, fcs, fi, side, e1, comps=comps_nopd)
+    amp_out = amp["out"][1] * kap * kap                    # ER: гармоники обеих МЦМ умножаются на kappa
+    f_out = plan.line_info(i)[0]
+    h_pd = float(np.abs(comps.pd.H(np.array([f_out * 1e9])))[0])
+
+    def ctx(edfa):
+        """(U, P_mean, ks): U = R P0 L_gain ks/4 (ед. тока), P_mean — средняя мощность на ФД с учётом ks, Вт;
+        ks — множитель подстройки мощности на ФД до rx_power_dBm (1, если мощность не задана)."""
+        g = 10 ** (imp.edfa_G_dB / 10) if edfa else 1.0
+        lg = np.prod(loss) * g
+        pm = P0 * lg * A1m * A2m / 4
+        ks = 1.0 if imp.rx_power_dBm is None else 1e-3 * 10 ** (imp.rx_power_dBm / 10) / pm
+        return sim.R * P0 * lg * ks / 4, ks * pm, ks
+
+    def snr(N1, U, post_pd=False):
+        A = U * amp_out * (h_pd if post_pd else 1.0)
+        return float(10 * np.log10(A ** 2 / 2 / (N1 * rs)))
+
+    U, Pm, ks = ctx(imp.edfa)
+    cn_in = imp.input_cn_dB if imp.input_cn_dB is not None else 20.0
+    nf = nf_cascade(imp.nf_lna_dB, imp.g_lna_dB, imp.nf_driver_dB)
+    rin = imp.rin_dBHz if imp.rin_dBHz is not None else -150.0
+    amp_nf = imp.amp_nf_dB if imp.amp_nf_dB is not None else 3.0
+    out = {"input C/N + NF": float(cn_in - nf + 20 * np.log10(a[k] / a.max()))}
+    out["RIN + linewidth"] = snr(10 ** (rin / 10) * U ** 2 * A1sq * A2sq, U)
+    I_dc = sim.R * Pm
+    out["PD shot + thermal"] = snr(2 * Q * (I_dc + 5e-9) + 4 * K_B * T / sim.RL, U)
+    out["amplifier after PD"] = snr((10 ** (amp_nf / 10) - 1) * 4 * K_B * T / sim.RL, U, post_pd=True)
+    Ue, Pme, kse = ctx(True)
+    n_a = n_ase(imp.edfa_G_dB, imp.edfa_NF_dB, imp.edfa_lambda_nm) * loss[3]
+    fs = resolve_sps(plan, sim) * rs
+    out["EDFA ASE"] = snr(4 * sim.R ** 2 * (Pme * kse * n_a + n_a ** 2 * fs * kse ** 2), Ue)
+    f_cut = rs / sim.n_sym
+    prods = multitone_products(b1, bk, fcs, e1)
+    lo_lines = []
+    for n in (1, 2, 3, 4):
+        c_lo = 2 * abs(jv(n, 2 * b1)) * kap * (abs(np.sin(np.pi * e1)) if n % 2 else abs(c1))
+        lo_lines.append((n * fi, n, c_lo * A2m))
+        for p in prods:
+            for sg in (1, -1):
+                lo_lines.append((abs(n * fi + sg * p["p_GHz"]), n, c_lo * kap * p["prod"]))
+    for name, prof in (("LO phase noise (synth)", "synth_typical"), ("LO phase noise (DVB-S2, ref.)", "dvbs2_mask")):
+        out[name] = float(10 * np.log10(amp_out ** 2 / 2 / _lo_pn_noise(LO_PRESETS[prof], lo_lines, f_out, rs, f_cut, sim.rx_block,
+                                                                       lambda f: np.abs(comps.mzm1_rf.H(np.atleast_1d(f))), fi)))
+    out["drivers (OIP3, HD2)"] = None
+    out["bias drift (1 draw)"] = None
+    return out
