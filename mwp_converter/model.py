@@ -26,17 +26,18 @@ def _dbm_to_W(p):
     return 1e-3 * 10 ** (p / 10)
 
 
-def laser_field(sim, imp, n, fs, seed=None):
-    """Поле лазера (огибающая). Идеал — константа sqrt(P).
+def laser_field(sim, imp, n, fs, seed=None, dP_dB=0.0):
+    """Поле лазера (огибающая). Идеал — константа sqrt(P). dP_dB — отклонение мощности ветки, дБ.
 
     Фазовый шум — basicLaserModel (RIN_var=0). RIN — свой вещественный dP:
     E = sqrt(max(P+dP,0)) exp(j phi), sigma^2 = 10^(RIN/10) P^2 Fs/2.
     """
-    P = _dbm_to_W(sim.P_dBm)
+    P_dBm = sim.P_dBm + dP_dB
+    P = _dbm_to_W(P_dBm)
     if imp.rin_dBHz is None and imp.linewidth_Hz == 0:
         return np.sqrt(P) * np.ones(n, complex)
     p = parameters()
-    p.P, p.lw, p.RIN_var, p.Fs, p.Ns, p.seed = sim.P_dBm, imp.linewidth_Hz, 0.0, fs, n, seed
+    p.P, p.lw, p.RIN_var, p.Fs, p.Ns, p.seed = P_dBm, imp.linewidth_Hz, 0.0, fs, n, seed
     E = basicLaserModel(p)
     if imp.rin_dBHz is not None:
         sigma = np.sqrt(10 ** (imp.rin_dBHz / 10) * P ** 2 * fs / 2)
@@ -132,7 +133,7 @@ def _input_stage(plan, sim, imp, comps, baseband, x, t, fs, sps):
     u2 = rf_drive(x_in, plan.f_mid() * 1e9, sim.beta_m, sim.Vpi, t)
     if imp.drivers:
         u2 = driver_poly(u2, beta_to_drive(sim.beta_m, sim.Vpi), imp.oip3_dBm, imp.hd2_sig_dBc, sim.RL)
-    T2 = mzm_field(np.ones(len(t), complex), u2, "quad", sim.Vpi, imp.er_dB, comps.mzm2_rf, fs)
+    T2 = mzm_field(np.ones(len(t), complex), u2, "quad", sim.Vpi, imp.er_dB, comps.mzm2_rf, fs, imp.bias2_err)
     extra = dict(u2_in=u2, u2_mzm=apply(u2, fs, comps.mzm2_rf), x=x, x_in=x_in,
                  symbols=None if baseband is None else baseband.symbols)
     if hasattr(baseband, "a"):
@@ -144,7 +145,7 @@ def _branch(i, plan, sim, imp, comps, T2, fs, t, bias1):
     """Ветка i: лазер -> МЦМ1 -> MUX -> (x T2, потери) -> [EDFA] -> DEMUX. Возвращает (fields, ase_power)."""
     n = len(t)
     fi = plan.f_lo_GHz[i] * 1e9
-    E0 = laser_field(sim, imp, n, fs, seed=sim.seed + 1000 * (i + 1))
+    E0 = laser_field(sim, imp, n, fs, seed=sim.seed + 1000 * (i + 1), dP_dB=imp.dP_of(i))
     phi = phase_noise(lo_table(imp), n, fs, sim.seed + 500 * (i + 1)) if imp.lo_pn else 0.0
     a1 = beta_to_drive(sim.beta1, sim.Vpi)
     u1 = a1 * np.sin(2 * np.pi * fi * t + phi)
@@ -154,7 +155,7 @@ def _branch(i, plan, sim, imp, comps, T2, fs, t, bias1):
         u1 = u1 + sim.Vpi * ou_process(imp.drift_sigma, imp.drift_tau_s, n, fs,
                                        sim.seed + 900 * (i + 1) + imp.drift_ens)
     L = [10 ** (-d / 20) for d in imp.loss_dB]   # потери по полю: MZM1, MUX, MZM2, DEMUX
-    Ea = L[0] * mzm_field(E0, u1, bias1, sim.Vpi, imp.er_dB, comps.mzm1_rf, fs, imp.bias_err)
+    Ea = L[0] * mzm_field(E0, u1, bias1, sim.Vpi, imp.er_dB, comps.mzm1_rf, fs, imp.bias1_of(i))
     Ed = L[1] * apply(Ea, fs, comps.wdm)
     Ee = L[2] * Ed * T2
     n_perp = None
@@ -198,6 +199,7 @@ def _thin_fields(fields, fs, nmax=100000):
 
 def run_channel(i, plan, sim, imp, comps, baseband=None, bias1="null", n=None, extra_power=None):
     """Ветка i: laser -> MZM1 -> MUX -> MZM2 -> DEMUX -> PD. baseband=None — CW (тон или мультитон)."""
+    imp.check(plan.N)
     sps, fs, n, x, t, baseband = _setup(plan, sim, baseband, n)
     T2, extra = _input_stage(plan, sim, imp, comps, baseband, x, t, fs, sps)
     fields, ase = _branch(i, plan, sim, imp, comps, T2, fs, t, bias1)
@@ -215,6 +217,7 @@ def run_all(plan, sim, imp, comps, baseband=None, bias1="null", n=None, keep_fie
     При неидеальном WDM добавляет помехи соседей (некогерентно). keep_fields=False: вместо
     полных оптических полей в ChannelResult.fields лежат прореженные спектры (экономия памяти).
     """
+    imp.check(plan.N)
     sps, fs, n, x, t, baseband = _setup(plan, sim, baseband, n)
     T2, extra = _input_stage(plan, sim, imp, comps, baseband, x, t, fs, sps)
     idx = list(range(plan.N)) if indices is None else list(indices)
@@ -279,7 +282,8 @@ def measure_lines(i, plan, sim, comps, names, bias1="null", imp=None, n_target=2
     """CW-прогон канала i и амплитуды линий names в единицах R*P0/4.
 
     Возвращает dict имя -> (f_GHz, амплитуда). Шумы выключены (imp по умолчанию идеальный).
-    Длина записи подбирается так, чтобы линии попали в бины (иначе flat-top).
+    Длина записи подбирается так, чтобы линии попали в бины (иначе flat-top). Нормировка — на
+    номинальную мощность sim.P_dBm: отклонение laser_dP_dB ветки видно как сдвиг линий.
     """
     from .analytic import LINE_COEFFS, line_freq_GHz
     from .spectra import coherent_length, line_amplitudes

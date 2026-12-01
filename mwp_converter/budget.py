@@ -30,7 +30,8 @@ def noise_budget(cfg, i=0, cn_dB=None):
     """
     plan, sim, comps, ci = cfg.plan, cfg.sim, cfg.comps, cfg.imp
     cn = cn_dB if cn_dB is not None else (ci.input_cn_dB if ci.input_cn_dB is not None else 20.0)
-    base = Impairments(er_dB=ci.er_dB, bias_err=ci.bias_err, rx_power_dBm=ci.rx_power_dBm,
+    base = Impairments(er_dB=ci.er_dB, bias_err=ci.bias_err, bias2_err=ci.bias2_err,
+                       laser_dP_dB=ci.laser_dP_dB, rx_power_dBm=ci.rx_power_dBm,
                        loss_dB=ci.loss_dB, nf_lna_dB=ci.nf_lna_dB, g_lna_dB=ci.g_lna_dB,
                        nf_driver_dB=ci.nf_driver_dB, input_bw_factor=ci.input_bw_factor,
                        edfa=ci.edfa, edfa_G_dB=ci.edfa_G_dB, edfa_NF_dB=ci.edfa_NF_dB,

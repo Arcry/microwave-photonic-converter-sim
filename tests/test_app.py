@@ -143,3 +143,14 @@ def test_router_buttons(router_app):
     assert not router_app.exception
     router_app.button(key="budget_btn").click().run()
     assert not router_app.exception
+
+
+def test_bias_err_list_in_config(monkeypatch):
+    """Конфиг с bias_err по веткам: страница строится, на слайдер идёт среднее по веткам, %."""
+    from mwp_converter import params
+    text = (conftest.ROOT / "configs" / "router.toml").read_text().replace(
+        "bias_err = 0.0", "bias_err = [0.0, 0.01, 0.0, -0.02]").replace("dP_dB = []", "dP_dB = [0.0, -1.0, 0.5, 0.0]")
+    orig = params.load_config
+    monkeypatch.setattr(params, "load_config", lambda *a, **k: orig(text=text))
+    at = fresh("router")
+    assert at.slider(key="bias_err").value == pytest.approx(-0.25)

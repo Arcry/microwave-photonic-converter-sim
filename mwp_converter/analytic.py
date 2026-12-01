@@ -317,6 +317,8 @@ def noise_contributions(cfg, i):
         линий гетеродина, а не только фазовый шум самой полезной линии; спектр шума взвешен АЧХ МЦМ1 на боковых
         драйвера f_i +- d (множитель [|H(f_i+d)|^2 + |H(f_i-d)|^2]/(2|H(f_i)|^2));
       - 'drivers (OIP3, HD2)', 'bias drift (1 draw)': замкнутой формулы нет, значение None.
+    При bias2_err != 0 формул нет и для всех строк, где нужна амплитуда линии out (учёта cos 2d2 в
+    шумовых формулах нет): значение None; остаётся только 'input C/N + NF'.
     Среднее <I> и <I^2> — по независимым фазам гетеродина и тонов (многотоновое приближение). Входной
     шум считается без учёта нелинейности МЦМ2 для шума; выходного BPF в формулах нет (как в бюджете).
     """
@@ -328,18 +330,19 @@ def noise_contributions(cfg, i):
     from .signals import carrier_weights
 
     plan, sim, imp, comps = cfg.plan, cfg.sim, cfg.imp, cfg.comps
+    imp.check(plan.N)
     k = plan.routes[i].carrier
     a = carrier_weights(plan.carriers)
     betas = list(sim.beta_m * a)
     fcs = [c.f_GHz for c in plan.carriers]
     fi, side = plan.f_lo_GHz[i], plan.routes[i].sideband
-    e1 = imp.bias_err                                          # уход МЦМ2 в формулах шума не учитывается
+    e1 = imp.bias1_of(i)                                       # уход МЦМ2 в формулах шума не учитывается
     kap = _mzm_kappa(imp.er_dB)
     rs = sim.Rs * 1e9
     Q = 1.602176634e-19
     T = sim.Tc + 273.15
     loss = [10 ** (-d / 10) for d in imp.loss_dB]           # по мощности: МЦМ1, MUX, МЦМ2, DEMUX
-    P0 = 1e-3 * 10 ** (sim.P_dBm / 10)
+    P0 = 1e-3 * 10 ** ((sim.P_dBm + imp.dP_of(i)) / 10)   # мощность лазера ветки
 
     # эффективные индексы (полосы МЦМ), множители интенсивности A1, A2 и их моменты по фазам
     b1 = sim.beta1 * np.abs(comps.mzm1_rf.H(np.array([fi * 1e9])))[0]
@@ -347,7 +350,7 @@ def noise_contributions(cfg, i):
     c1 = np.cos(np.pi * e1)
     pj04 = float(np.prod([jv(0, 4 * b) for b in bk]))
     A1m = 1 - kap * c1 * jv(0, 2 * b1)
-    A2m = 1.0                                              # bias2_err = 0: среднее A2 равно 1
+    A2m = 1.0                                              # среднее A2 равно 1 только при bias2_err = 0 (иначе строки — None)
     A1sq = 1 - 2 * kap * c1 * jv(0, 2 * b1) + kap ** 2 / 2 * (1 + np.cos(2 * np.pi * e1) * jv(0, 4 * b1))
     A2sq = 1 + kap ** 2 / 2 * (1 - pj04)
     comps_nopd = replace(comps, pd=Response())
@@ -375,6 +378,11 @@ def noise_contributions(cfg, i):
     rin = imp.rin_dBHz if imp.rin_dBHz is not None else -150.0
     amp_nf = imp.amp_nf_dB if imp.amp_nf_dB is not None else 3.0
     out = {"input C/N + NF": float(cn_in - nf + 20 * np.log10(a[k] / a.max()))}
+    if imp.bias2_err != 0:                                 # формул с cos 2d2 нет: строки, зависящие от амплитуды линии, — None
+        out.update({n: None for n in ("RIN + linewidth", "PD shot + thermal", "amplifier after PD", "EDFA ASE",
+                                      "LO phase noise (synth)", "LO phase noise (DVB-S2, ref.)",
+                                      "drivers (OIP3, HD2)", "bias drift (1 draw)")})
+        return out
     out["RIN + linewidth"] = snr(10 ** (rin / 10) * U ** 2 * A1sq * A2sq, U)
     I_dc = sim.R * Pm
     out["PD shot + thermal"] = snr(2 * Q * (I_dc + 5e-9) + 4 * K_B * T / sim.RL, U)

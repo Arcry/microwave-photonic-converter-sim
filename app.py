@@ -64,10 +64,13 @@ def init_state(cfg, tag):
     for k in ("carriers_ed", "routes_ed", "branch", "ci_results", "npr_results", "sweep_result"):
         st.session_state.pop(k, None)
     s, c, im, b = cfg.sim, cfg.comps, cfg.imp, cfg.comps.bpf
+    # страница работает со скалярными неидеальностями: bias_err-кортеж по веткам даёт на слайдере среднее,
+    # bias2_err и laser_dP_dB из конфига на ней не используются
+    bias = float(np.mean(im.bias_err)) if isinstance(im.bias_err, (tuple, list)) else im.bias_err
     cdf, rdf = base_tables(cfg)
     st.session_state["_carriers_base"], st.session_state["_routes_base"] = cdf, rdf
     vals = dict(wdm_sp=cfg.plan.wdm_spacing_GHz, rs=s.Rs, beta1=s.beta1, beta_m=s.beta_m,
-                bias_err=im.bias_err * 100, er=im.er_dB or 30.0,
+                bias_err=bias * 100, er=im.er_dB or 30.0,
                 rin=im.rin_dBHz if im.rin_dBHz is not None else -150.0,
                 rx_pw=im.rx_power_dBm if im.rx_power_dBm is not None else -20.0,
                 lw=im.linewidth_Hz or 1e6, wdm_iso=c.wdm_isolation_dB or 25.0,
