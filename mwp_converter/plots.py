@@ -1,4 +1,8 @@
-"""Рисунки fig1..fig8 (+fig3b). Каждая функция возвращает (список (имя, Figure), строки EVM/BER)."""
+"""Рисунки fig1..fig8 (+fig3b). Каждая функция возвращает (список (имя, Figure), строки EVM/BER/SER).
+
+Строка таблицы — кортеж из восьми элементов, последний — `ser` или `None`.
+"""
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,7 +18,8 @@ from .params import Components, Impairments, Plan, load_config, quick as quick_c
 from .response import band_report_for_output, worst_level
 from .budget import noise_budget
 from .bpf import apply_bpf, bpf_for, suppression_table
-from .signals import carrier_weights, make_multicarrier_baseband, measure, metrics, receive_line
+from .signals import (carrier_M, carrier_mod, carrier_weights, make_multicarrier_baseband, make_psk_baseband, measure,
+                      metrics, receive_line)
 from scipy.signal import hilbert
 from .spectra import optical_spectrum, rf_psd, rf_psd_abs
 
@@ -111,7 +116,37 @@ def _const(ax, m, title):
 
 
 def _row(rows, fig, label, f, m):
-    rows.append((fig, label, f, m["evm_pct"], m["ber_mc"], m["n_err"], m["ber_evm"]))
+    rows.append((fig, label, f, m["evm_pct"], m["ber_mc"], m["n_err"], m["ber_evm"], m.get("ser")))
+
+
+def err_stats(m):
+    """Показатель ошибок результата metrics/measure: (kind, rate, n_err, n_total).
+
+    Если есть `ser` (APSK) — SER и число символов; иначе BER по Монте-Карло и число бит.
+    """
+    if m.get("ser") is not None:
+        rate = m["ser"]
+        n_total = m["n_sym"] if "n_sym" in m else len(m["rx_norm"])
+        return "SER", rate, int(round(rate * n_total)), n_total
+    return "BER", m["ber_mc"], m["n_err"], m["n_bits"]
+
+
+def _fmt(v, spec):
+    """format(v, spec); для None — прочерк, выровненный вправо по ширине из spec."""
+    if v is None:
+        return "-".rjust(int(re.match(r"\d+", spec).group()))
+    return format(v, spec)
+
+
+def table_lines(rows):
+    """Строки таблицы EVM/BER/SER для печати: заголовок и по строке на элемент rows."""
+    lines = [f"  {'fig':8}{'label':34}{'f,GHz':>8}{'EVM,%':>9}{'BER MC':>11}{'n_err':>7}{'BER(EVM)':>11}{'SER':>11}"]
+    for r in rows:
+        if len(r) != 8:
+            raise ValueError(f"строка таблицы должна содержать 8 полей, получено {len(r)}: {r!r}")
+        lines.append(f"  {r[0]:8}{r[1]:34}{_fmt(r[2], '8.2f')}{_fmt(r[3], '9.2f')}{_fmt(r[4], '11.2e')}"
+                     f"{_fmt(r[5], '7d')}{_fmt(r[6], '11.2e')}{_fmt(r[7], '11.2e')}")
+    return lines
 
 
 def _sub_i(s):
@@ -130,9 +165,8 @@ def fig1(cfg, quick):
     plan, sim, imp, comps = cfg.plan, cfg.sim, cfg.imp, cfg.comps
     rows = []
     sps = resolve_sps(plan, sim)
-    from .signals import make_psk_baseband
-
-    tx = make_psk_baseband(sim.M, sim.n_sym, sps, sim.alpha, sim.seed, sim.pulse)
+    c0 = plan.carriers[0]
+    tx = make_psk_baseband(c0.M or sim.M, sim.n_sym, sps, sim.alpha, sim.seed, sim.pulse, c0.mod or sim.mod)
     res = run_all(plan, sim, imp, comps, baseband=tx)
     fs = res[0].fs
     fig, ax = plt.subplots(3, 2, figsize=(12, 12))
@@ -200,15 +234,22 @@ def fig3(cfg, quick):
     res, tx, fs = simulate(plan, sim, imp, comps, 0)
     fig, ax = plt.subplots(2, 2, figsize=(8, 8))
     for a, which in zip(ax.ravel(), ("upper", "lower", "fc", "3fc")):
+        if which == "3fc" and carrier_mod(tx, sim, plan.routes[0].carrier) == "apsk":
+            a.text(0.5, 0.5, "3fc: not applicable to APSK\n(phase tripling is defined for PSK only)", ha="center",
+                   va="center", transform=a.transAxes)
+            a.set_xticks([])
+            a.set_yticks([])
+            continue
         f, sb, m = _rx(res, tx, fs, plan, sim, 0, which)
         _const(a, m, f"{_line_title(plan, 0, which, f, sb)}\nEVM={m['evm_pct']:.1f}%")
         _row(rows, "fig3", which, f, m)
     fig.tight_layout()
     fig_b, axb = plt.subplots(1, 3, figsize=(12, 4.2))
+    pl = replace(plan, carriers=tuple(replace(c, M=None, mod=None) for c in plan.carriers))
     for a, M in zip(axb, (2, 4, 8)):
-        s = replace(sim, M=M)
-        r, tx, fs = simulate(plan, s, imp, comps, 0)
-        f, sb, m = _rx(r, tx, fs, plan, s, 0, "3fc")
+        s = replace(sim, M=M, mod="psk")
+        r, tx, fs = simulate(pl, s, imp, comps, 0)
+        f, sb, m = _rx(r, tx, fs, pl, s, 0, "3fc")
         _const(a, m, f"{M}-PSK, 3fc = {f:g} GHz, phase x3\nEVM={m['evm_pct']:.1f}%")
         _row(rows, "fig3b", f"M={M}", f, m)
     fig_b.tight_layout()
@@ -304,7 +345,8 @@ def fig6(cfg, quick):
         imp = replace(rimp, rx_power_dBm=float(p))
         res, tx, fs = simulate(plan, sim, imp, rcomps, 0)
         f, sb, m = _rx(res, tx, fs, plan, sim, 0)
-        mc.append((m["n_err"], m["n_bits"]))
+        kind, rate, ne, nt = err_stats(m)
+        mc.append((ne, nt))
         ev.append(m["ber_evm"])
         _row(rows, "fig6b", f"rx={p:.1f} dBm", f, m)
     floor = 1e-7
@@ -312,12 +354,13 @@ def fig6(cfg, quick):
         full = ne >= 100
         ax[1].plot(p, max(ne, 1) / nb_, "o", color="tab:blue", mfc="tab:blue" if full else "none")
     ax[1].plot([], [], "o", color="tab:blue", label="Monte Carlo (hollow: <100 errors, upper bound)")
-    ax[1].plot(pw, np.maximum(ev, floor), "s-", color="tab:red", ms=3, label="from EVM via theoryBER")
+    if kind == "BER":
+        ax[1].plot(pw, np.maximum(ev, floor), "s-", color="tab:red", ms=3, label="from EVM via theoryBER")
     ax[1].set_yscale("log")
     ax[1].set_ylim(floor, 1)
     ax[1].set_xlabel("Received optical power, dBm")
-    ax[1].set_ylabel("BER")
-    ax[1].set_title(f"(b) BER at {f:g} GHz, realistic")
+    ax[1].set_ylabel(kind)
+    ax[1].set_title(f"(b) {kind} at {f:g} GHz, realistic")
     ax[1].legend(fontsize=7)
     fig.tight_layout()
     return [("fig6_evm_ber", fig)], rows
@@ -499,9 +542,10 @@ def fig9(cfg, quick):
     ax[1].legend(fontsize=7)
     rows = []
     out = {}
+    k = plan.routes[0].carrier
     for nm, sig in (("before", I), ("after", Ib)):
-        rx, s_ref = receive_line(sig, fs, fo, sb, sim, tx)
-        out[nm] = metrics(rx, s_ref, sim.M, sim.rx_block)
+        rx, s_ref = receive_line(sig, fs, fo, sb, sim, tx, carrier=k)
+        out[nm] = metrics(rx, s_ref, carrier_M(tx, sim, k), sim.rx_block, mod=carrier_mod(tx, sim, k))
         _row(rows, "fig9", f"{nm} BPF", fo, out[nm])
     _const(ax[2], out["after"], f"(c) After BPF {fo:g} GHz: EVM={out['after']['evm_pct']:.1f}% "
            f"(without BPF {out['before']['evm_pct']:.1f}%)")
@@ -606,12 +650,15 @@ def fig11(cfg, quick):
     fi, fc = plan.f_lo_GHz[0], plan.fc_GHz
     fo = plan.line_info(0)[0]
     evm, lvl, ana, rows = [], [], [], []
+    apsk = (plan.carriers[plan.routes[0].carrier].mod or sim.mod) == "apsk"
     for sg in sig:
         ev, lv, an = drift_ensemble(cfg, sg, nens)
         evm.append(ev)
         lvl.append(lv)
         ana.append(an)
-        rows.append(("fig11", f"sigma={sg:g}% median over {len(ev)}", fo, float(np.median(ev)), 0.0, 0, 0.0))
+        # APSK: BER не определён (None -> прочерк)
+        rows.append(("fig11", f"sigma={sg:g}% median over {len(ev)}", fo, float(np.median(ev)),
+                     None if apsk else 0.0, None if apsk else 0, None if apsk else 0.0, None))
     fig, ax = plt.subplots(1, 2, figsize=(12, 4.8))
     sg = np.array(sig, float)
     q = lambda a, p_: np.array([np.percentile(v, p_) for v in a])
@@ -709,7 +756,7 @@ def fig12(cfg, quick):
     # (d) созвездия веток
     sub = gs[1, 1].subgridspec(2, 2)
     rows = []
-    lines = [f"{'br':>3}{'c':>3}{'f_i':>7}{'f_out':>7}{'EVM%':>7}{'EVM eq%':>8}{'BER':>9}{'C/I,dB':>8}{'C/ACI,dB':>10}{'C/IMD,dB':>10}{'C/LO,dB':>9}{'NPR,dB':>8}"]
+    lines = [f"{'br':>3}{'c':>3}{'f_i':>7}{'f_out':>7}{'EVM%':>7}{'EVM eq%':>8}{'BER':>9}{'SER':>9}{'C/I,dB':>8}{'C/ACI,dB':>10}{'C/IMD,dB':>10}{'C/LO,dB':>9}{'NPR,dB':>8}"]
     for i, r in enumerate(res[:4]):
         a = fig.add_subplot(sub[i // 2, i % 2])
         k = plan.routes[i].carrier
@@ -724,7 +771,7 @@ def fig12(cfg, quick):
         _const(a, m, f"b{i + 1}: c{k + 1} {plan.carriers[k].f_GHz:g}→{f:g}, EVM {m['evm_pct']:.1f}%, C/I {cis[0]:.1f} dB")
         _row(rows, "fig12", f"branch {i + 1}", f, m)
         ee = m["evm_eq_pct"] if m["evm_eq_pct"] is not None else float("nan")
-        lines.append(f"{i + 1:3d}{k + 1:3d}{plan.f_lo_GHz[i]:7.2f}{f:7.2f}{m['evm_pct']:7.2f}{ee:8.2f}{m['ber_mc']:9.1e}"
+        lines.append(f"{i + 1:3d}{k + 1:3d}{plan.f_lo_GHz[i]:7.2f}{f:7.2f}{m['evm_pct']:7.2f}{ee:8.2f}{_fmt(m['ber_mc'], '9.1e')}{_fmt(m.get('ser'), '9.1e')}"
                      f"{cis[0]:8.1f}{cis[1]:10.1f}{cis[2]:10.1f}{cis[3]:9.1f}{cis[4]:8.1f}")
     fig.suptitle(f"Carrier routing: {plan.K} carriers -> {plan.N} branches, Rs = {sim.Rs:g} GBd, fs = {fs / 1e9:g} GHz",
                  fontsize=10)
@@ -930,7 +977,9 @@ def fig14(cfg, quick):
         ev.append(m["evm_pct"])
         eq.append(m["evm_eq_pct"])
         _row(rows, "fig14c", f"ellip {c_order}, B={b:.2f} (no eq)", f, m)
-        rows.append(("fig14c", f"ellip {c_order}, B={b:.2f} (equalizer)", f, m["evm_eq_pct"], m["ber_eq"], 0, 0.0))
+        apsk = carrier_mod(tx, cc.sim, cc.plan.routes[0].carrier) == "apsk"   # APSK: BER не определён
+        rows.append(("fig14c", f"ellip {c_order}, B={b:.2f} (equalizer)", f, m["evm_eq_pct"],
+                     None if apsk else m["ber_eq"], None if apsk else 0, None if apsk else 0.0, None))
     a2.plot(bws, ev, "ks", label="EVM without equalizer")
     a2.plot(bws, eq, "k^", mfc="none", label="EVM with equalizer")
     a2.set_ylabel("EVM, %")
