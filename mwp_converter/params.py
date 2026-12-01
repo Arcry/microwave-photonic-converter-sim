@@ -4,17 +4,23 @@ import tomllib
 import warnings
 from dataclasses import dataclass, field, replace
 
+from .constellations import check_mod
 from .response import Bpf, OpticalFilter, Response, bpf_att_dB, bpf_band
 
 
 @dataclass
 class Carrier:
-    """Несущая входной полосы: частота (ГГц), уровень (дБ), порядок PSK (None — sim.M), смещение seed."""
+    """Несущая входной полосы: частота (ГГц), уровень (дБ), порядок PSK (None — sim.M), смещение seed, тип созвездия (None — sim.mod)."""
 
     f_GHz: float
     level_dB: float = 0.0
     M: int | None = None
     seed_offset: int = 0
+    mod: str | None = None
+
+    def __post_init__(self):
+        if self.mod is not None:
+            check_mod(self.mod, self.M, "Carrier.mod")
 
 
 @dataclass
@@ -289,6 +295,10 @@ class SimParams:
     equalizer: str = "none"   # none | lms: эквалайзер приёмника (data-aided, T/2, МНК по известным символам)
     eq_taps: int = 11
     rx_block: int | None = None  # блок (символов) поблочной подстройки фазы приёмника; None — выключена
+    mod: str = "psk"  # psk | apsk (apsk: M = 16 или 32)
+
+    def __post_init__(self):
+        check_mod(self.mod, self.M, "SimParams.mod")
 
     @property
     def alpha_eff(self):
@@ -466,10 +476,14 @@ def _routes_from(carriers, rows):
 
 
 def _carriers_from(rows):
+    for r in rows:
+        if isinstance(r, dict) and r.get("mod") is not None:
+            check_mod(r["mod"], r.get("M"), "[plan] carriers: mod")
     return tuple(Carrier(float(r["f_GHz"]) if isinstance(r, dict) else float(r),
                          float(r.get("level_dB", 0.0)) if isinstance(r, dict) else 0.0,
                          r.get("M") if isinstance(r, dict) else None,
-                         int(r.get("seed_offset", k)) if isinstance(r, dict) else k)
+                         int(r.get("seed_offset", k)) if isinstance(r, dict) else k,
+                         r.get("mod") if isinstance(r, dict) else None)
                  for k, r in enumerate(rows))
 
 
@@ -535,8 +549,10 @@ def load_config(path=None, overrides=None, text=None):
     p, s = raw["plan"], raw.get("signal", {})
     m, la, pd = raw.get("modulators", {}), raw.get("laser", {}), raw.get("pd", {})
     plan = plan_from_dict(p, ov)
+    check_mod(s.get("mod", "psk"), int(ov.get("M", s.get("M", 4))), "[signal] mod")
     sim = SimParams(Rs=ov.get("rs", s.get("Rs_GBd", 1.0)), alpha=s.get("alpha", 0.35),
                     n_sym=int(ov.get("n_sym", s.get("n_sym", 2 ** 14))), M=int(ov.get("M", s.get("M", 4))),
+                    mod=s.get("mod", "psk"),
                     beta1=ov.get("beta1", m.get("beta1", 1.0)), beta_m=ov.get("beta_m", m.get("beta_m", 0.5)),
                     Vpi=m.get("Vpi", 2.0), P_dBm=la.get("P_dBm", 10.0), R=pd.get("R", 0.7),
                     RL=pd.get("RL", 50.0), Tc=pd.get("T_C", 25.0), seed=int(s.get("seed", 1)),

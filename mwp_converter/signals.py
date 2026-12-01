@@ -1,4 +1,4 @@
-"""PSK+RRC baseband, РЧ-драйв, приёмник линии и метрики."""
+"""PSK/APSK+RRC baseband, РЧ-драйв, приёмник линии и метрики."""
 from collections import namedtuple
 
 import numpy as np
@@ -8,6 +8,7 @@ from optic.dsp.core import firFilter, pnorm, pulseShape
 from optic.utils import parameters
 from scipy.signal import butter, sosfiltfilt
 
+from .constellations import constellation
 from .model import beta_to_drive
 
 Baseband = namedtuple("Baseband", "bits symbols x")
@@ -21,8 +22,9 @@ class MultiBaseband:
     sum a_k x_k exp(j 2 pi (f_ck - f_mid) t). Прокси bits/symbols — несущая 0 (совместимость).
     """
 
-    def __init__(self, carriers, a, f_GHz, f_mid, x, M):
+    def __init__(self, carriers, a, f_GHz, f_mid, x, M, mods=None):
         self.carriers, self.a, self.f_GHz, self.f_mid, self.x, self.M = carriers, a, list(f_GHz), f_mid, x, list(M)
+        self.mods = list(mods) if mods is not None else ["psk"] * len(self.M)
 
     bits = property(lambda self: self.carriers[0].bits)
     symbols = property(lambda self: self.carriers[0].symbols)
@@ -46,17 +48,23 @@ def _mf(SpS, alpha, pulse):
     return _rrc(SpS, alpha) if pulse == "rrc" else np.ones(SpS) / SpS
 
 
-def make_psk_baseband(M, n_sym, SpS, alpha, seed, pulse="rrc"):
-    """PSK-огибающая (pulse: rrc | rect). Возвращает (bits, symbols, x), mean|x|^2 = 1.
+def make_psk_baseband(M, n_sym, SpS, alpha, seed, pulse="rrc", mod="psk"):
+    """PSK/APSK-огибающая (pulse: rrc | rect). Возвращает (bits, symbols, x), mean|x|^2 = 1.
 
     rect — прямоугольные импульсы без формирующего фильтра (как в статье), спектр sinc^2.
+    mod = "apsk" (M = 16, 32): символы — случайные точки constellation("apsk", M) из того же
+    генератора seed, bits = None.
     """
     rng = np.random.default_rng(seed)
-    k = int(np.log2(M))
-    bits = rng.integers(0, 2, n_sym * k)
-    symbols = pnorm(modulateGray(bits, M, "psk"))
+    if mod == "apsk":
+        symbols = constellation("apsk", M)[rng.integers(0, M, n_sym)]
+        bits = None
+    else:
+        k = int(np.log2(M))
+        bits = rng.integers(0, 2, n_sym * k)
+        symbols = pnorm(modulateGray(bits, M, "psk"))
     if pulse == "rect":
-        return Baseband(bits, symbols, np.repeat(symbols, SpS))
+        return Baseband(bits, symbols, np.repeat(symbols, SpS) if mod != "apsk" else pnorm(np.repeat(symbols, SpS)))
     up = np.zeros(n_sym * SpS, complex)
     up[::SpS] = symbols
     x = pnorm(firFilter(_rrc(SpS, alpha), up))
@@ -73,7 +81,7 @@ def make_multicarrier_baseband(plan, sim, sps, cw=False, n=None, zero=None):
     """Композит из K несущих плана: x = sum a_k x_k exp(j 2 pi (f_ck - f_mid) t), без перенормировки.
 
     a_k = sqrt(10^(L_k/10) / sum_j 10^(L_j/10)). У каждой несущей свой seed (sim.seed +
-    seed_offset) и порядок PSK (Carrier.M или sim.M). cw=True — немодулированные тона (x_k = 1,
+    seed_offset) и порядок и тип созвездия (Carrier.M/Carrier.mod или sim.M/sim.mod). cw=True — немодулированные тона (x_k = 1,
     n отсчётов). zero=k — обнулить a_k без перенормировки остальных (прогон 2 для C/I), zero='all' — все a_k = 0
     (остаются только линии гетеродина: прогон 0).
     При K = 1 композит совпадает с make_psk_baseband.
@@ -82,14 +90,16 @@ def make_multicarrier_baseband(plan, sim, sps, cw=False, n=None, zero=None):
     a = carrier_weights(cs)
     f_mid = plan.f_mid()
     fs = sps * sim.Rs * 1e9
-    bbs, Ms = [], []
+    bbs, Ms, mods = [], [], []
     for c in cs:
         M = c.M or sim.M
+        mod = c.mod or sim.mod
         Ms.append(M)
+        mods.append(mod)
         if cw:
             bbs.append(Baseband(None, None, np.ones(n, complex)))
         else:
-            bbs.append(make_psk_baseband(M, sim.n_sym, sps, sim.alpha, sim.seed + c.seed_offset, sim.pulse))
+            bbs.append(make_psk_baseband(M, sim.n_sym, sps, sim.alpha, sim.seed + c.seed_offset, sim.pulse, mod))
     n_s = len(bbs[0].x)
     t = np.arange(n_s) / fs
     aw = a.copy()
@@ -100,7 +110,7 @@ def make_multicarrier_baseband(plan, sim, sps, cw=False, n=None, zero=None):
     x = np.zeros(n_s, complex)
     for ak, c, bb in zip(aw, cs, bbs):
         x = x + ak * bb.x * np.exp(2j * np.pi * (c.f_GHz - f_mid) * 1e9 * t)
-    return MultiBaseband(bbs, aw, [c.f_GHz for c in cs], f_mid, x, Ms)
+    return MultiBaseband(bbs, aw, [c.f_GHz for c in cs], f_mid, x, Ms, mods)
 
 
 def drive_stats(mb, sim):
@@ -123,6 +133,11 @@ def carrier_M(tx, sim, k=0):
     return tx.M[k] if hasattr(tx, "M") else sim.M
 
 
+def carrier_mod(tx, sim, k=0):
+    """Тип созвездия несущей k (для MultiBaseband — свой, иначе sim.mod)."""
+    return tx.mods[k] if hasattr(tx, "mods") else sim.mod
+
+
 def rf_drive(x, fc, beta_m, Vpi, t):
     """u2 = u0m * Im{x exp(j 2 pi fc t)}, u0m = 2 beta_m Vpi / pi (beta_m — по RMS огибающей).
 
@@ -136,8 +151,10 @@ def receive_line(I, fs, f_line_GHz, sideband, sim, tx, trim=32, carrier=0, eq_ta
 
     sideband: '+' (копия), '-' (сопряжение), 'x3' (утроенная фаза).
     tx — Baseband передатчика. Возвращает (rx, s_ref): символы линии (до data-aided
-    нормировки) и опорные символы (для 'x3' s_ref = s^3/|s^3|).
+    нормировки) и опорные символы (для 'x3' s_ref = s^3/|s^3|). Для APSK 'x3' не поддерживается.
     """
+    if sideband == "x3" and carrier_mod(tx, sim, carrier) == "apsk":
+        raise ValueError("receive_line: линия 'x3' для APSK не поддерживается (утроенная фаза применима только к PSK)")
     if isinstance(tx, MultiBaseband):
         tx = tx.ref(carrier)
     n = len(I)
@@ -208,14 +225,15 @@ def measure(I, fs, f_line_GHz, sideband, sim, tx, carrier=0):
     Всегда возвращает EVM без эквалайзера (evm_pct); при включённом эквалайзере — ещё evm_eq_pct.
     """
     M = carrier_M(tx, sim, carrier)
+    mod = carrier_mod(tx, sim, carrier)
     if sim.equalizer != "none":
         rx, s, A = receive_line(I, fs, f_line_GHz, sideband, sim, tx, carrier=carrier, eq_taps=sim.eq_taps)
-        return metrics(rx, s, M, sim.rx_block, eq=A)
+        return metrics(rx, s, M, sim.rx_block, eq=A, mod=mod)
     rx, s = receive_line(I, fs, f_line_GHz, sideband, sim, tx, carrier=carrier)
-    return metrics(rx, s, M, sim.rx_block)
+    return metrics(rx, s, M, sim.rx_block, mod=mod)
 
 
-def metrics(rx, s_ref, M, block=None, eq=None):
+def metrics(rx, s_ref, M, block=None, eq=None, mod="psk"):
     """EVM, SNR по EVM, BER Монте-Карло и BER по EVM.
 
     Data-aided: g = sum(rx conj(s)) / sum|s|^2; rx -> rx/g. Если задан block (символов), то
@@ -223,6 +241,8 @@ def metrics(rx, s_ref, M, block=None, eq=None):
     Если передана матрица eq (receive_line(..., eq_taps=N)), дополнительно считается эквалайзер:
     evm_eq_pct, snr_eq_dB, ber_eq (evm_eq_pct = None без eq).
     Возвращает dict evm_pct, snr_evm_dB, ber_mc, n_err, n_bits, ber_evm, rx_norm.
+    mod = "apsk": битовой разметки нет — ber_mc, n_err, n_bits, ber_evm, ber_eq = None, добавляется
+    ser — доля символов, у которых ближайшая точка созвездия не совпала с опорной.
     """
     g = np.sum(rx * np.conj(s_ref)) / np.sum(np.abs(s_ref) ** 2)
     rxn = rx / g
@@ -233,16 +253,22 @@ def metrics(rx, s_ref, M, block=None, eq=None):
             rxn[seg] *= np.exp(-1j * np.angle(np.sum(rxn[seg] * np.conj(s_ref[seg]))))
     evm2 = np.sum(np.abs(rxn - s_ref) ** 2) / np.sum(np.abs(s_ref) ** 2)
     snr = -10 * np.log10(max(evm2, 1e-30))
-    b_rx = demodulateGray(rxn, M, "psk")
-    b_ref = demodulateGray(s_ref, M, "psk")
-    n_err = int(np.sum(b_rx != b_ref))
-    k = int(np.log2(M))
-    out = dict(evm_pct=100 * np.sqrt(evm2), snr_evm_dB=snr, ber_mc=n_err / len(b_ref),
-               n_err=n_err, n_bits=len(b_ref),
-               ber_evm=float(theoryBER(M, snr - 10 * np.log10(k), "psk")), rx_norm=rxn,
-               evm_eq_pct=None, snr_eq_dB=None, ber_eq=None)
+    out = dict(evm_pct=100 * np.sqrt(evm2), snr_evm_dB=snr, evm_eq_pct=None, snr_eq_dB=None, ber_eq=None)
+    if mod == "apsk":
+        pts = constellation("apsk", M)
+        near = lambda z: np.argmin(np.abs(z[:, None] - pts[None, :]), axis=1)
+        out.update(ber_mc=None, n_err=None, n_bits=None, ber_evm=None, rx_norm=rxn,
+                   ser=float(np.mean(near(rxn) != near(s_ref))))
+    else:
+        b_rx = demodulateGray(rxn, M, "psk")
+        b_ref = demodulateGray(s_ref, M, "psk")
+        n_err = int(np.sum(b_rx != b_ref))
+        k = int(np.log2(M))
+        out.update(ber_mc=n_err / len(b_ref), n_err=n_err, n_bits=len(b_ref),
+                   ber_evm=float(theoryBER(M, snr - 10 * np.log10(k), "psk")), rx_norm=rxn)
     if eq is not None:
         rz, e2 = _norm_evm(equalize(eq, s_ref), s_ref, block)
-        out.update(evm_eq_pct=100 * np.sqrt(e2), snr_eq_dB=-10 * np.log10(max(e2, 1e-30)),
-                   ber_eq=float(np.mean(demodulateGray(rz, M, "psk") != b_ref)), rx_eq_norm=rz)
+        out.update(evm_eq_pct=100 * np.sqrt(e2), snr_eq_dB=-10 * np.log10(max(e2, 1e-30)), rx_eq_norm=rz)
+        if mod != "apsk":
+            out["ber_eq"] = float(np.mean(demodulateGray(rz, M, "psk") != b_ref))
     return out
