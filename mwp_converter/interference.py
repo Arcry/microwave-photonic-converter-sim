@@ -20,7 +20,7 @@ def _psd(x, fs, sps):
 def static_imp(imp):
     """Неидеальности без случайных источников (RIN, ширина линии, шумы ФД, входной шум, шум усилителя,
     ASE, фазовый шум гетеродина, дрейф смещения). Детерминированные (драйверы, rx_power_dBm, ER,
-    bias_err, потери, усиление EDFA) сохраняются: для прогонов 0 и 3."""
+    bias_err, bias2_err, laser_dP_dB, потери, усиление EDFA) сохраняются: для прогонов 0 и 3."""
     return replace(imp, rin_dBHz=None, linewidth_Hz=0.0, pd_noise=False, input_cn_dB=None, amp_nf_dB=None,
                    edfa_ase=False, lo_pn=False, bias_drift=False)
 

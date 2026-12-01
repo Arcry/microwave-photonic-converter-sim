@@ -20,13 +20,15 @@ pulse = "rrc"              # rrc | rect
 beta1 = 1.0
 beta_m = 0.5
 Vpi = 2.0
-bias_err = 0.0           # уход смещения MZM1, доля Vpi
+bias_err = 0.0           # уход смещения MZM1, доля Vpi (число или список по веткам)
+bias2_err = 0.0          # уход смещения MZM2 от квадратуры, доля Vpi
 er_enabled = true
 er_dB = 30.0
 
 [laser]
 noise = true
 P_dBm = 10.0
+dP_dB = []               # отклонение мощности лазера по веткам, дБ (пусто — нули; иначе по числу веток)
 rin_dBHz = -150.0
 linewidth_Hz = 1.0e6
 

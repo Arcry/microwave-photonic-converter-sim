@@ -305,7 +305,9 @@ class Impairments:
     er_dB: float | None = None
     pd_noise: bool = False
     rx_power_dBm: float | None = None
-    bias_err: float = 0.0  # уход смещения MZM1, доля Vpi
+    bias_err: float | tuple = 0.0  # уход смещения MZM1, доля Vpi: число (все ветки) или кортеж по веткам
+    bias2_err: float = 0.0         # уход смещения MZM2 от квадратуры, доля Vpi (общий для веток)
+    laser_dP_dB: tuple = ()        # отклонение мощности лазера по веткам, дБ; пусто — нули
     # этап 1 (шумы): потери (MZM1, MUX, MZM2, DEMUX), входной шум, усилитель после ФД, EDFA
     loss_dB: tuple = (0.0, 0.0, 0.0, 0.0)
     input_cn_dB: float | None = None   # C/N на входе LNA в полосе Rs; None — без входного шума
@@ -331,6 +333,22 @@ class Impairments:
     drift_sigma: float = 0.02           # доля Vpi
     drift_tau_s: float = 1.0
     drift_ens: int = 0                  # номер реализации ансамбля
+
+    def bias1_of(self, i):
+        """Уход смещения МЦМ1 ветки i (доля Vpi): число действует на все ветки, кортеж — по веткам."""
+        return float(self.bias_err[i]) if isinstance(self.bias_err, (tuple, list)) else float(self.bias_err)
+
+    def dP_of(self, i):
+        """Отклонение мощности лазера ветки i от sim.P_dBm, дБ (пустой laser_dP_dB — 0)."""
+        return float(self.laser_dP_dB[i]) if self.laser_dP_dB else 0.0
+
+    def check(self, n_branches):
+        """Ошибка ValueError, если длина списков по веткам (bias_err, laser_dP_dB) не равна числу веток."""
+        if isinstance(self.bias_err, (tuple, list)) and len(self.bias_err) != n_branches:
+            raise ValueError(f"bias_err: {len(self.bias_err)} значений на {n_branches} веток; нужно ровно {n_branches}")
+        if self.laser_dP_dB and len(self.laser_dP_dB) != n_branches:
+            raise ValueError(f"laser_dP_dB: {len(self.laser_dP_dB)} значений на {n_branches} веток; "
+                             f"нужно ровно {n_branches} (или пустой список)")
 
 
 @dataclass
@@ -491,6 +509,19 @@ def plan_from_dict(p, ov=None, wdm_default=100.0):
                 direction=ov.get("direction", p.get("direction", "lower")), wdm_spacing_GHz=wdm)
 
 
+def _float(v, key):
+    """float(v); нечисловое значение — ValueError с именем ключа конфига."""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        raise ValueError(f"{key}: ожидалось число, получено {v!r}") from None
+
+
+def _floats(vals, key):
+    """Кортеж чисел из списка конфига; нечисловой элемент — ValueError с именем ключа."""
+    return tuple(_float(v, key) for v in vals)
+
+
 def load_config(path=None, overrides=None, text=None):
     """Читает TOML (путь или текст). overrides: fc, flo, direction, rs, beta1, beta_m, n_sym, M, wdm_spacing."""
     if text is not None:
@@ -514,11 +545,18 @@ def load_config(path=None, overrides=None, text=None):
                     equalizer=raw.get("receiver", {}).get("equalizer", "none"),
                     eq_taps=int(raw.get("receiver", {}).get("eq_taps", 11)))
     noise = la.get("noise", False)
+    be = m.get("bias_err", 0.0)
+    be = _floats(be, "[modulators] bias_err") if isinstance(be, (list, tuple)) else _float(be, "[modulators] bias_err")
+    dp = la.get("dP_dB", [])
+    if not isinstance(dp, (list, tuple)):
+        raise ValueError(f"[laser] dP_dB: нужен список чисел по веткам, получено {dp!r}")
     imp = Impairments(rin_dBHz=la.get("rin_dBHz", -150.0) if noise else None,
                       linewidth_Hz=la.get("linewidth_Hz", 0.0) if noise else 0.0,
                       er_dB=m.get("er_dB", 30.0) if m.get("er_enabled", False) else None,
                       pd_noise=bool(pd.get("noise", False)), rx_power_dBm=pd.get("rx_power_dBm"),
-                      bias_err=float(m.get("bias_err", 0.0)), **_stage1(raw))
+                      bias_err=be, bias2_err=_float(m.get("bias2_err", 0.0), "[modulators] bias2_err"),
+                      laser_dP_dB=_floats(dp, "[laser] dP_dB"), **_stage1(raw))
+    imp.check(plan.N)
     c = raw.get("components", {})
     comps = Components(mzm1_rf=_resp(c.get("mzm1_rf", {})), mzm2_rf=_resp(c.get("mzm2_rf", {})),
                        pd=_resp(c.get("pd", {})), wdm=_resp(c.get("wdm", {})),

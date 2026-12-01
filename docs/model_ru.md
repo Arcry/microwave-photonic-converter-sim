@@ -232,6 +232,11 @@ f_i = (f_ck ∓ f_out)/2 и центр BPF_i = f_out.
 | Линии `out`, `fc`, IM3 при K = 2, 3, 4 несущих и N = 3, 4 ветках (все ветки) | `lines_multitone`, `multitone_products` | `test_multitone_all_branches` | ≤ 2,1·10⁻⁶ (K = 4; прочее ~10⁻¹²), отн. | 5·10⁻⁶ |
 | Уход МЦМ₁: линии f_i ± f_ck (J₁(2β₁) sin 2δ₁) и 2f_i ± f_ck (J₂(2β₁) cos 2δ₁), K = 2, 1/3/10 % V_π | `lines_multitone(bias1_err=…)` | `test_bias1_error_two_tones` | ≤ 3·10⁻¹³, отн. | 10⁻¹⁰ |
 | Уход МЦМ₂: нечётные продукты × cos 2δ₂, чётные (2f_ck, f_ca ± f_cb) × sin 2δ₂, D₂ = 1 − sin 2δ₂·ΠJ₀(2β_k); δ₂ = π·`bias2_err`/2, знак «+» | `lines_multitone(bias2_err=…)` | `test_bias2_formula_vs_mzm_field` (`mzm_field` с `bias_err` на двухтоновом драйве) | ≤ 3,8·10⁻¹⁵ абс.; отн. до 2·10⁻⁶ у линий ~10⁻⁹ | 10⁻⁶ отн. или 10⁻¹⁴ абс. |
+| Модель с `Impairments.bias2_err` против `lines_multitone(bias2_err=…)` (все ветки, K = 2, 1/3/10 %): `Vb += bias2_err·Vpi` в `mzm_field` МЦМ₂ эквивалентно δ₂ = π·`bias2_err`/2 | `model._input_stage`, `lines_multitone` | `test_bias2_vs_lines_multitone` | ≤ 3,8·10⁻¹² отн. (линия out / out(0) против cos πe₂: ≤ 2·10⁻¹⁵) | 1,2·10⁻¹¹ отн. |
+| Кортеж `bias_err` по веткам: линии ветки против `lines_multitone(bias1_err)`; остальные ветки — как без ухода | `Impairments.bias1_of` | `test_bias1_vector_changes_only_own_branch` | ≤ 9,6·10⁻¹³ отн. | 10⁻¹⁰ |
+| `laser_dP_dB`: линии фототока ветки сдвигаются на dP дБ (ток ∝ мощности), другие ветки не меняются | `model.laser_field` | `test_laser_dP_shifts_own_branch_lines` | ≤ 5·10⁻¹⁶ отн. (линия f_i + f_c ~10⁻¹⁵ — по абс. порогу 10⁻¹⁴) | 10⁻¹⁰ |
+| `laser_dP_dB` при заданном `rx_power_dBm`: линии ветки не зависят от отклонения лазера | `model._branch` (подстройка мощности на ФД) | `test_laser_dP_with_fixed_rx_power` | ≤ 2·10⁻¹⁶ отн. (линия f_i + f_c ~10⁻¹⁵: абс. 4·10⁻¹⁹) | 10⁻¹⁰ отн., 10⁻¹² абс. |
+| `bias2_err ≠ 0`: строки шума `noise_contributions`, зависящие от амплитуды линии, — `None` (cos 2δ₂ в шумовых формулах не учтён); `imp.check` — `ValueError` на короткий список | `noise_contributions` | `test_noise_contributions_bias2_none_and_check` | — | — |
 | `bias2_err = 0` — прежний результат | то же | `test_bias2_zero_equals_previous` | ≤ 10⁻¹² | 10⁻¹² |
 | Полосы компонентов `realistic.toml`, K = 2, WDM ideal (β_k·\|H_мцм2\|, β₁·\|H_мцм1\|, ×\|H_фд\|) | `lines_multitone(comps=…)` | `test_bands_realistic_two_tones[True]` | ≤ 10⁻¹² | 10⁻¹⁰ |
 | То же, WDM неидеальный (`approx = True`) | то же | `test_bands_realistic_two_tones[False]` | до 0,22 (IM3), 0,11 (fc), 0,03 (out), отн. | 0,6 |
@@ -244,3 +249,17 @@ f_i = (f_ck ∓ f_out)/2 и центр BPF_i = f_out.
 | Шум: RIN | `noise_contributions` | оба теста | бюджет −0,69 ± 0,07; прямой −0,74 / −0,64. Причина: сигнал в формуле без АЧХ WDM, а оптический шум ε WDM ослабляет (при выключенном WDM расхождение +0,03) | 1,5 / 2,0 дБ |
 | Шум: фазовый шум гетеродина (synth); DVB-S2 — справочно | `noise_contributions` (шум на боковых драйвера f_i ± d взвешен АЧХ МЦМ₁) | оба теста (synth) | synth: бюджет −0,54 ± 0,05, прямой −0,27 / +0,22 (до учёта АЧХ МЦМ₁: −1,31 / −1,04). DVB-S2: бюджет +0,05, прямой −0,61 / +1,15, не проверяется. Остаток — WDM (approx) и +0,36 дБ при идеальных компонентах | 1,5 дБ (бюджет) / 0,7 дБ (прямой) |
 | Драйверы (OIP3, HD2), дрейф смещения | `noise_contributions` | — | замкнутой формулы нет, значение `None` | — |
+
+### Неидеальности по веткам
+
+- `Impairments.bias_err` — число (на все ветки) или кортеж по веткам (`bias1_of(i)`); конфиг:
+  `[modulators] bias_err = число | список`. `bias2_err` — уход МЦМ₂ от квадратуры, доля V_π, общий для веток
+  (`[modulators] bias2_err`). `laser_dP_dB` — отклонение мощности лазера по веткам, дБ (`[laser] dP_dB = список`,
+  пусто — нули). Длина списков должна равняться числу веток, иначе `ValueError` (при разборе конфига, в прогоне и
+  в `noise_contributions`); нечисловое значение (или число вместо списка у `dP_dB`) — `ValueError` с именем ключа.
+- `laser_dP_dB = x` дБ сдвигает амплитуду фототока линии в 10^(x/10) раз, электрическую мощность линии — на 2x дБ.
+- Мощность ветки i: `sim.P_dBm + laser_dP_dB[i]` — в `laser_field` (поле, RIN, фазовый шум) и в
+  `analytic.noise_contributions`. Дробовой шум ФД считается по реальной мощности на ФД, то есть учитывает dP сам.
+  `rx_power_dBm` подстраивает среднюю мощность на ФД, поэтому при заданном `rx_power_dBm` отклонение лазера на
+  фототок не влияет. `measure_lines` нормирует линии на номинальную `sim.P_dBm` (сдвиг ветки виден).
+- `interference.static_imp` и база `budget.noise_budget` сохраняют `bias_err`, `bias2_err`, `laser_dP_dB`.
