@@ -63,10 +63,9 @@ def main():
     for ln in extra_lines:
         print(ln)
     if table:
-        print("EVM / BER:")
-        print(f"  {'fig':8}{'label':34}{'f,GHz':>8}{'EVM,%':>9}{'BER MC':>11}{'n_err':>7}{'BER(EVM)':>11}")
-        for r in table:
-            print(f"  {r[0]:8}{r[1]:34}{r[2]:8.2f}{r[3]:9.2f}{r[4]:11.2e}{r[5]:7d}{r[6]:11.2e}")
+        print("EVM / BER / SER:")
+        for ln in plots.table_lines(table):
+            print(ln)
 
 
 if __name__ == "__main__":

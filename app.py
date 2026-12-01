@@ -20,7 +20,7 @@ from mwp_converter.interference import ci_runs, drive_sweep, npr
 from mwp_converter.model import measure_lines, run_all
 from mwp_converter.params import (Carrier, Components, Config, Impairments, Plan, Route, load_config,
                                   mem_estimate_GB, resolve_sps)
-from mwp_converter.plots import _thin
+from mwp_converter.plots import _thin, err_stats
 from mwp_converter.response import (Bpf, OpticalFilter, Response, band_report, band_report_for_output)
 from mwp_converter.signals import make_multicarrier_baseband, measure
 from mwp_converter.spectra import rf_psd, rf_psd_abs
@@ -44,7 +44,8 @@ st.set_page_config(page_title="MWP converter", layout="wide")
 def base_tables(cfg):
     """Исходные таблицы Carriers и Routes из конфига (для st.data_editor)."""
     p, b = cfg.plan, cfg.comps.bpf
-    cdf = pd.DataFrame([dict(f_GHz=c.f_GHz, level_dB=c.level_dB, M=c.M or cfg.sim.M) for c in p.carriers])
+    cdf = pd.DataFrame([dict(f_GHz=c.f_GHz, level_dB=c.level_dB, M=c.M or cfg.sim.M,
+                          mod=c.mod or cfg.sim.mod) for c in p.carriers])
     rows = []
     for i, r in enumerate(p.routes):
         fck = p.fc_of(i)
@@ -124,7 +125,8 @@ def read_plan(cfg):
     sb = st.sidebar
     sb.header("Carriers (input band)")
     cdf = sb.data_editor(st.session_state["_carriers_base"], key="carriers_ed", num_rows="dynamic",
-                         column_config={"M": st.column_config.SelectboxColumn("M", options=[2, 4, 8])},
+                         column_config={"M": st.column_config.SelectboxColumn("M", options=[2, 4, 8, 16, 32]),
+                                        "mod": st.column_config.SelectboxColumn("mod", options=["psk", "apsk"])},
                          hide_index=True)
     sb.header("Routes (branches)")
     rdf = sb.data_editor(st.session_state["_routes_base"], key="routes_ed", num_rows="dynamic",
@@ -132,12 +134,15 @@ def read_plan(cfg):
                                         "lo": st.column_config.SelectboxColumn("lo", options=["low", "high"])},
                          hide_index=True)
     sb.caption("carrier: number from 1; lo: LO below (low) or above (high) f_c/2 (high = spectrum inverted); "
-               "bpf_center: auto or GHz; bpf_bw_GHz: 0 = default width.")
+               "bpf_center: auto or GHz; bpf_bw_GHz: 0 = default width; mod: psk or apsk (apsk needs M = 16 or 32).")
     box = sb.container()           # вычисляемые f_i / инверсия и сводка fs, SpS, память, β_k, PAPR, IBO (заполняются ниже)
     _INFO["box"] = box
     try:
         cdf = cdf.dropna(subset=["f_GHz"])
-        carriers = tuple(Carrier(float(r.f_GHz), float(r.level_dB), int(r.M), k) for k, r in enumerate(cdf.itertuples()))
+        def _mod(v):
+            return v if isinstance(v, str) and v else cfg.sim.mod
+        carriers = tuple(Carrier(float(r.f_GHz), float(r.level_dB), int(r.M), k, mod=_mod(r.mod))
+                         for k, r in enumerate(cdf.itertuples()))
         routes, centers, bws = [], [], []
         for r in rdf.dropna(subset=["f_out_GHz", "carrier"]).itertuples():
             routes.append(Route.from_output(carriers, int(r.carrier) - 1, float(r.f_out_GHz), r.sideband, r.lo))
@@ -271,6 +276,7 @@ def rx_metrics(key, _res, _tx, _cfg, i, j, after_bpf):
     I = bpf_out(key, _res, _cfg, i) if after_bpf else _res[i].I
     m = measure(I, _res[i].fs, f, sb, sim, _tx, carrier=j)
     z = m.pop("rx_norm")
+    m["n_sym"] = len(z)
     ze = m.pop("rx_eq_norm", None)
     step = max(1, len(z) // 3000)
     return f, sb, m, z[::step], None if ze is None else ze[::step]
@@ -282,7 +288,8 @@ def branch_table(key, _res, _tx, _cfg):
     for i in range(_cfg.plan.N):
         k = _cfg.plan.routes[i].carrier
         _, _, m, _, _ = rx_metrics(key, _res, _tx, _cfg, i, k, True)
-        rows.append(dict(i=i, carrier=k, evm=m["evm_pct"], evm_eq=m["evm_eq_pct"], ber=m["ber_mc"], n_err=m["n_err"]))
+        rows.append(dict(i=i, carrier=k, evm=m["evm_pct"], evm_eq=m["evm_eq_pct"], ber=m["ber_mc"], n_err=m["n_err"],
+                         ser=m.get("ser")))
     return rows
 
 
@@ -344,11 +351,14 @@ def const_fig(traces, title):
 
 
 def metric_text(m, f, sb, j):
-    ber = "BER = 0" if m["n_err"] == 0 else f"BER = {m['ber_mc']:.2e}"
+    kind, rate, n_err, n_total = err_stats(m)
+    err = f"{kind} = 0" if n_err == 0 else f"{kind} = {rate:.2e}"
+    unit = "symbols" if kind == "SER" else "bits"
+    tail = f", BER from EVM = {m['ber_evm']:.2e}" if m["ber_evm"] is not None else ""
     inv = ", conjugated" if sb == "-" else ""
     eq = f", EVM with equalizer = {m['evm_eq_pct']:.2f} %" if m.get("evm_eq_pct") is not None else ""
     return (f"carrier {j + 1} at {f:g} GHz{inv}: EVM = {m['evm_pct']:.2f} %{eq}, SNR(EVM) = {m['snr_evm_dB']:.1f} dB, "
-            f"{ber} ({m['n_err']} errors / {m['n_bits']} bits), BER from EVM = {m['ber_evm']:.2e}")
+            f"{err} ({n_err} errors / {n_total} {unit}){tail}")
 
 
 def rec_text(r):
@@ -699,13 +709,14 @@ with tabs[4]:
         c = ci_store.get((key, b["i"]))
         rows.append({"branch": b["i"] + 1, "carrier": b["carrier"] + 1, "f_out, GHz": round(plan.line_info(b["i"])[0], 3),
                      "EVM, %": round(b["evm"], 2), "EVM with eq., %": None if b["evm_eq"] is None else round(b["evm_eq"], 2),
-                     "BER": f"{b['ber']:.1e}", "C/I, dB": None if c is None else round(c["ci_dB"], 1),
+                     "BER": None if b["ber"] is None else f"{b['ber']:.1e}",
+                     "SER": None if b["ser"] is None else f"{b['ser']:.1e}", "C/I, dB": None if c is None else round(c["ci_dB"], 1),
                      "C/ACI, dB": None if c is None else round(c["ci_aci_dB"], 1),
                      "C/IMD, dB": None if c is None else round(c["ci_imd_dB"], 1),
                      "C/LO-spur, dB": None if c is None else round(c["ci_lo_dB"], 1),
                      "NPR, dB": npr_store.get((key, b["i"]))})
     st.dataframe(rows)
-    st.caption("EVM/BER are from the main run (after the BPF). C/I (runs 0-3), NPR and the drive sweep are computed on demand "
+    st.caption("EVM/BER/SER are from the main run (after the BPF). C/I (runs 0-3), NPR and the drive sweep are computed on demand "
                "for the selected branch; they need K ≥ 2 carriers.")
     multi = plan.K > 1
     b1, b2, b3 = st.columns(3)

@@ -279,6 +279,10 @@ f_i = (f_ck ∓ f_out)/2 и центр BPF_i = f_out.
   Битовая разметка не вводится. Линия `'x3'` для APSK — `ValueError`.
 - Допустимые значения `mod` проверяются в `SimParams`, `Carrier` и при разборе конфига (`check_mod`): `psk` или `apsk`,
   для APSK — только M = 16 и 32; иначе `ValueError`.
+- Рисунки и страница: тип созвездия берётся у несущей (`Carrier.mod`, иначе `sim.mod`). Для APSK вместо BER
+  показывается SER: колонка `SER` в таблицах (у PSK — прочерк), fig6(b) строит SER по Монте-Карло без кривой из EVM.
+  В fig3 панель `3fc` для APSK заменена подписью, fig3b всегда строится на PSK. На странице в таблице Carriers есть
+  колонка `mod`.
 
 | Что проверяется | Тест | Расхождение | Допуск |
 |---|---|---|---|
@@ -286,3 +290,7 @@ f_i = (f_ck ∓ f_out)/2 и центр BPF_i = f_out.
 | Модуль точек 16-PSK (OptiCommPy считает в complex64) | `test_psk_constellation_unit_power` | ≤ 1,9·10⁻⁸ | 6·10⁻⁸ |
 | Без шумов на `default.toml` (quick, `cfg.comps`): `ser = 0`; EVM QPSK / 16APSK / 32APSK | `test_apsk_noiseless_default_vs_qpsk` | 2,49 % / 3,92 % (×1,58) / 6,38 % (×2,57) | абсолютный EVM < 7,5 % / 11,8 % / 19,1 % (×3 от измеренного); EVM(APSK) ≥ EVM(QPSK); отношение к QPSK < 7,7 (×3 от худшего) |
 | Четыре несущие 16APSK/QPSK/32APSK/QPSK на `router.toml` (β₁ = 0,5, β_m = 0,25, без шумов): `ser = 0` у APSK, `ber_mc` — число у PSK | `test_mixed_constellations_simulate_measure` | EVM 2,4–2,8 %, `ser = 0` | `ser == 0` |
+| fig9 на APSK: `ser` — число, `ber_mc`, `n_err`, `ber_evm` — `None`; на PSK наоборот | `test_fig9_apsk_ser`, `test_fig9_psk_ber` | точное | совпадение типов |
+| fig1 передаёт `M` и `mod` несущей; fig3 пропускает `3fc`, fig3b на PSK; fig6(b) подписана SER; fig12 с колонкой SER | `test_fig1_passes_mod`, `test_fig3_apsk_skips_3fc`, `test_fig6_apsk_ser_label`, `test_fig12_apsk_header` | точное | совпадение |
+| Таблица рисунков с прочерками, `err_stats` | `test_table_lines`, `test_err_stats` | точное | совпадение |
+| Страница на APSK и смешанном плане: SER в тексте и таблице веток, `mod` в таблице Carriers, недопустимая пара — сообщение об ошибке | `test_page_apsk`, `test_page_mixed_plan`, `test_page_invalid_pair` | точное | совпадение |
