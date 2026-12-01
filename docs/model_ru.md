@@ -150,7 +150,7 @@ EDFA и восстановление несущей/тактов не модел
 переносит **всю** полосу на |2f_i ± f_ck|. Выбор несущей и выходной частоты — гетеродин
 f_i = (f_ck ∓ f_out)/2 и центр BPF_i = f_out.
 
-- **План.** `Carrier(f_GHz, level_dB, M, seed_offset)`, `Route(f_lo_GHz, carrier, sideband)`,
+- **План.** `Carrier(f_GHz, level_dB, M, seed_offset, mod)`, `Route(f_lo_GHz, carrier, sideband)`,
   `Route.from_output(carriers, k, f_out, sideband, lo)` (lower/low: f_i = (f_ck−f_out)/2 без
   инверсии; lower/high: (f_ck+f_out)/2 с инверсией; upper: (f_out−f_ck)/2). Старый конструктор
   `Plan(fc, f_lo, direction, wdm)` работает как раньше (K = 1); `fc_GHz` при K > 1 предупреждает —
@@ -263,3 +263,26 @@ f_i = (f_ck ∓ f_out)/2 и центр BPF_i = f_out.
   `rx_power_dBm` подстраивает среднюю мощность на ФД, поэтому при заданном `rx_power_dBm` отклонение лазера на
   фототок не влияет. `measure_lines` нормирует линии на номинальную `sim.P_dBm` (сдвиг ветки виден).
 - `interference.static_imp` и база `budget.noise_budget` сохраняют `bias_err`, `bias2_err`, `laser_dP_dB`.
+
+### Созвездия APSK
+
+- `constellations.constellation(mod, M)` — точки с единичной средней мощностью. `mod = "psk"` — M-PSK из OptiCommPy;
+  `mod = "apsk"` — M = 16 (кольца 4+12) или 32 (4+12+16), точки идут подряд от внутреннего кольца к внешнему.
+  Радиусы колец (γ₁ = R₂/R₁, γ₂ = R₃/R₁) и фазы первых точек — константы `APSK_RADII`, `APSK_PHASES`
+  (16APSK: γ₁ = 2,85; 32APSK: γ₁ = 2,84, γ₂ = 5,27; фазы колец π/4, π/12 и 0 для 32APSK). Значения сверяются по
+  ETSI EN 302 307-1; пока сверка не подтверждена — предварительные.
+- Конфиг: `[signal] mod = "psk" | "apsk"`, у несущей — поле `mod` (`Carrier.mod`, `None` — как `sim.mod`).
+  При `mod = "psk"` поведение прежнее; 16-PSK остаётся доступным.
+- `make_psk_baseband(..., mod="apsk")`: символы — случайные точки созвездия из того же генератора `seed`,
+  `bits = None`. `metrics(..., mod="apsk")`: EVM и SNR как у PSK, добавлен ключ `ser` (доля символов с ошибкой по
+  ближайшей точке); `ber_mc`, `n_err`, `n_bits`, `ber_evm`, `ber_eq` равны `None`, набор ключей сохранён.
+  Битовая разметка не вводится. Линия `'x3'` для APSK — `ValueError`.
+- Допустимые значения `mod` проверяются в `SimParams`, `Carrier` и при разборе конфига (`check_mod`): `psk` или `apsk`,
+  для APSK — только M = 16 и 32; иначе `ValueError`.
+
+| Что проверяется | Тест | Расхождение | Допуск |
+|---|---|---|---|
+| Число точек на кольцах, постоянство радиуса на кольце, отношения радиусов, фазы, средняя мощность 1 (APSK) | `test_apsk_rings_radii_power` | ≲ 10⁻¹⁵ (машинная точность) | 10⁻¹⁰ |
+| Модуль точек 16-PSK (OptiCommPy считает в complex64) | `test_psk_constellation_unit_power` | ≤ 1,9·10⁻⁸ | 6·10⁻⁸ |
+| Без шумов на `default.toml` (quick, `cfg.comps`): `ser = 0`; EVM QPSK / 16APSK / 32APSK | `test_apsk_noiseless_default_vs_qpsk` | 2,49 % / 3,92 % (×1,58) / 6,38 % (×2,57) | абсолютный EVM < 7,5 % / 11,8 % / 19,1 % (×3 от измеренного); EVM(APSK) ≥ EVM(QPSK); отношение к QPSK < 7,7 (×3 от худшего) |
+| Четыре несущие 16APSK/QPSK/32APSK/QPSK на `router.toml` (β₁ = 0,5, β_m = 0,25, без шумов): `ser = 0` у APSK, `ber_mc` — число у PSK | `test_mixed_constellations_simulate_measure` | EVM 2,4–2,8 %, `ser = 0` | `ser == 0` |

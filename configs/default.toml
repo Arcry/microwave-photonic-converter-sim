@@ -12,6 +12,7 @@ Rs_GBd = 1.0
 alpha = 0.35
 n_sym = 16384
 M = 4
+mod = "psk"              # psk | apsk (apsk: M = 16 или 32); у несущей — своё поле mod
 seed = 1
 SpS = "auto"
 pulse = "rrc"              # rrc | rect

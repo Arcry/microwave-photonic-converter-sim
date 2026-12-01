@@ -5,8 +5,8 @@
 [plan]
 wdm_spacing_GHz = 100.0
 # Многонесущий вход: 4 несущие QPSK, все переносятся на 19.8 ГГц (повторное использование частоты).
-# carriers: f_GHz, level_dB, M, seed_offset. routes: carrier (с 1), f_out_GHz, sideband (lower|upper),
-# lo (low|high; для lower) либо готовый f_lo_GHz.
+# carriers: f_GHz, level_dB, M, seed_offset, mod (psk|apsk; по умолчанию как [signal] mod).
+# routes: carrier (с 1), f_out_GHz, sideband (lower|upper), lo (low|high; для lower) либо готовый f_lo_GHz.
 carriers = [
   {f_GHz = 29.6}, {f_GHz = 29.8}, {f_GHz = 30.0}, {f_GHz = 30.2},
 ]
