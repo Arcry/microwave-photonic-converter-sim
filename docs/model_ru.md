@@ -12,7 +12,7 @@ LD_i -> MZM1_i (гетеродин f_i, смещение в нуль) -> WDM MUX
 ## Установка и запуск
 
 ```
-python3 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt
+python3 -m venv .venv && .venv/bin/python -m pip install -e ".[app,dev]"
 .venv/bin/python -m pytest tests -q
 .venv/bin/python make_figures.py --fig all --quick --out figures/                  # быстрый прогон
 .venv/bin/python make_figures.py --config configs/realistic.toml --fig 8 --out figures/
