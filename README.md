@@ -53,7 +53,7 @@ Developed and tested with Python 3.11.
 git clone https://github.com/Arcry/mwp-converter-sim.git
 cd mwp-converter-sim
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install -e ".[app,dev]"
 ```
 
 ## Quick start
