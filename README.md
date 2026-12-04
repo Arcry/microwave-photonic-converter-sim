@@ -1,6 +1,6 @@
 # microwave-photonic-converter-sim
 
-[![tests](https://github.com/Arcry/microwave-photonic-converter-sim/actions/workflows/tests.yml/badge.svg)](https://github.com/Arcry/microwave-photonic-converter-sim/actions/workflows/tests.yml)
+[![tests](https://github.com/Arcry/microwave-photonic-converter-sim/actions/workflows/tests.yml/badge.svg)](https://github.com/Arcry/microwave-photonic-converter-sim/actions/workflows/tests.yml) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24839432.svg)](https://doi.org/10.5281/zenodo.24839432)
 
 Time-domain simulator of a multi-band microwave-photonic (MWP) frequency converter for satellite
 transponders. It models the scheme from Scherbinin and Belov, "Multi-band Microwave Optics
@@ -128,7 +128,7 @@ Notebook: `notebooks/demo.ipynb`. It loads configs from `../configs/`, so run it
 ## Citing
 
 If you use this software, please cite it using [`CITATION.cff`](CITATION.cff) (GitHub shows a
-"Cite this repository" button). A DOI will be added after the first release.
+"Cite this repository" button). The DOI of all versions is [10.5281/zenodo.24839432](https://doi.org/10.5281/zenodo.24839432).
 
 ## License
 
