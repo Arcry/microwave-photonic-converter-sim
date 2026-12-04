@@ -1,5 +1,7 @@
 # mwp-converter-sim
 
+[![tests](https://github.com/Arcry/mwp-converter-sim/actions/workflows/tests.yml/badge.svg)](https://github.com/Arcry/mwp-converter-sim/actions/workflows/tests.yml)
+
 Time-domain simulator of a multi-band microwave-photonic (MWP) frequency converter for satellite
 transponders. It models the scheme from Scherbinin and Belov, "Multi-band Microwave Optics
 Frequency Converter for Satellite Transmitter", SYNCHROINFO 2020
@@ -20,8 +22,9 @@ route any carrier to any output frequency (K → N routing).
 
 ## What is modelled
 
-- **Signals:** PSK with RRC or rectangular pulses; one carrier or K carriers with their own levels
-  and modulation orders. Frequencies come from TOML configs and are never hard-coded.
+- **Signals:** PSK and 16/32APSK with RRC or rectangular pulses; one carrier or K carriers with
+  their own levels and modulation orders. Frequencies come from TOML configs and are never
+  hard-coded.
 - **Components:** Mach-Zehnder modulators (via OptiCommPy) with finite extinction ratio and bias
   error; frequency responses of the MZM RF inputs, photodiodes and WDM channels (RC, skin effect,
   brick-wall, super-Gaussian or a measured S21 from CSV); output BPF (Butterworth, Chebyshev I or
@@ -29,9 +32,10 @@ route any carrier to any output frequency (K → N routing).
 - **Noise and distortion:** laser RIN and linewidth, insertion losses, input noise with a cascaded
   noise figure, EDFA ASE, photodiode shot and thermal noise, post-photodiode amplifier noise, LO
   phase noise, driver nonlinearity (OIP3, HD2), MZM bias drift (Ornstein-Uhlenbeck process),
-  adjacent WDM-channel crosstalk.
+  adjacent WDM-channel crosstalk. Per-branch impairments: MZM1 bias error and laser power offset
+  (`laser_dP_dB`) are set separately for each branch; the MZM2 bias error is common to all branches.
 - **Receiver and metrics:** block phase tracking and an optional fractionally spaced (T/2)
-  equaliser trained on known symbols; EVM, SNR and BER; C/I split into adjacent-channel
+  equaliser trained on known symbols; EVM, SNR and BER (SER for APSK, which has no bit mapping); C/I split into adjacent-channel
   interference, intermodulation and LO spurs; noise-power ratio (NPR); drive sweeps with the optimum
   modulation index; a per-source noise budget; a spur check that flags parasitic lines near each
   output.
@@ -43,33 +47,39 @@ route any carrier to any output frequency (K → N routing).
   `tests/test_quadrature_16.py`).
 - Multi-carrier lines and IM3 products agree with a Jacobi-Anger multitone expansion
   (`analytic.lines_multitone`, `tests/test_lines_multitone.py`).
-- 182 tests in total: 175 fast and 7 marked `slow`.
+- 245 tests in total: 236 fast and 9 marked `slow`.
 
 ## Installation
 
-Developed and tested with Python 3.11.
+Requires Python 3.11 or newer; CI runs the fast tests on Python 3.11 and 3.12.
 
 ```bash
 git clone https://github.com/Arcry/mwp-converter-sim.git
 cd mwp-converter-sim
 python3 -m venv .venv
-.venv/bin/python -m pip install -e ".[app,dev]"
+.venv/bin/python -m pip install -e ".[app]"
 ```
+
+Add the `dev` extra (`".[app,dev]"`) to run the tests and the notebook.
 
 ## Quick start
 
-Command line (run from the repository root):
+Activate the virtual environment (`source .venv/bin/activate`) or prefix the commands with
+`.venv/bin/`. The command-line tool and the Python snippet below run from the root of the cloned
+repository: configs are looked up as `configs/...` relative to the current directory.
+
+Command line:
 
 ```bash
-.venv/bin/python make_figures.py --fig all --quick --out figures/
-.venv/bin/python make_figures.py --config configs/realistic.toml --fig 8 --out figures/
-.venv/bin/python make_figures.py --config configs/router.toml --fig 12 --quick
+mwp-figures --fig all --quick --out figures/
+mwp-figures --config configs/realistic.toml --fig 8 --out figures/
+mwp-figures --config configs/router.toml --fig 12 --quick
 ```
 
 Flags override the config: `--fc`, `--flo 5.5,9,17`, `--direction lower|upper`, `--rs`,
 `--beta1`, `--beta-m`, `--carriers`, `--routes`. `--fig` takes `all` or a figure number from 1 to 14.
 
-Python (from the repository root):
+Python:
 
 ```python
 from mwp_converter.params import load_config, quick
@@ -83,11 +93,12 @@ m = measure(res.I, fs, f_out, sideband, cfg.sim, tx, carrier=cfg.plan.routes[0].
 print(f"output {f_out:.1f} GHz: EVM {m['evm_pct']:.1f} %, SNR {m['snr_evm_dB']:.1f} dB")
 ```
 
-Interactive page: `.venv/bin/streamlit run app.py`. Pick a config, edit carriers and routes, and
+Interactive page: `streamlit run app.py`. Pick a config, edit carriers and routes, and
 inspect spectra, waveforms, constellations, component responses, interference and the noise budget
 at any point of the chain.
 
-Notebook: `notebooks/demo.ipynb`.
+Notebook: `notebooks/demo.ipynb`. It loads configs from `../configs/`, so run it from the
+`notebooks/` folder.
 
 ## Configurations
 
@@ -102,8 +113,8 @@ Notebook: `notebooks/demo.ipynb`.
 ## Testing
 
 ```bash
-.venv/bin/python -m pytest tests -q -m "not slow"   # 175 fast tests, about 2 minutes
-.venv/bin/python -m pytest tests -q                 # all 182 tests
+.venv/bin/python -m pytest tests -q -m "not slow"   # fast tests, about 2 minutes
+.venv/bin/python -m pytest tests -q                 # all tests, including `slow`
 ```
 
 ## Documentation
@@ -114,7 +125,15 @@ Notebook: `notebooks/demo.ipynb`.
 - [`docs/ml_roadmap.md`](docs/ml_roadmap.md): planned ML work: neural digital predistortion, a
   learned blind receiver, a differentiable twin, surrogate models and fault detection.
 
-## Status
+## Citing
 
-Research code by Andrei Shcherbinin. A packaged v1.0.0 release with a licence and citation
-metadata is in preparation.
+If you use this software, please cite it using [`CITATION.cff`](CITATION.cff) (GitHub shows a
+"Cite this repository" button). A DOI will be added after the first release.
+
+## License
+
+The source files of this repository are released under the [MIT License](LICENSE).
+
+This package depends on OptiCommPy, which is distributed under GPL-3.0. The source files of this
+repository are MIT-licensed; a combined installation including OptiCommPy is subject to the terms
+of GPL-3.0.
