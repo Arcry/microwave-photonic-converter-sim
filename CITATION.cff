@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it using the metadata from this file."
 type: software
-title: "mwp-converter-sim: time-domain simulator of a multi-band microwave-photonic frequency converter"
+title: "microwave-photonic-converter-sim: time-domain simulator of a multi-band microwave-photonic frequency converter"
 authors:
   - family-names: Shcherbinin
     given-names: Andrei
@@ -10,7 +10,7 @@ authors:
 version: 1.0.0
 date-released: 2026-12-04
 license: MIT
-repository-code: "https://github.com/Arcry/mwp-converter-sim"
+repository-code: "https://github.com/Arcry/microwave-photonic-converter-sim"
 keywords:
   - microwave photonics
   - frequency converter
