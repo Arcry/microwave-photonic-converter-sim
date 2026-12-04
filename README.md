@@ -1,6 +1,6 @@
-# mwp-converter-sim
+# microwave-photonic-converter-sim
 
-[![tests](https://github.com/Arcry/mwp-converter-sim/actions/workflows/tests.yml/badge.svg)](https://github.com/Arcry/mwp-converter-sim/actions/workflows/tests.yml)
+[![tests](https://github.com/Arcry/microwave-photonic-converter-sim/actions/workflows/tests.yml/badge.svg)](https://github.com/Arcry/microwave-photonic-converter-sim/actions/workflows/tests.yml)
 
 Time-domain simulator of a multi-band microwave-photonic (MWP) frequency converter for satellite
 transponders. It models the scheme from Scherbinin and Belov, "Multi-band Microwave Optics
@@ -54,8 +54,8 @@ route any carrier to any output frequency (K → N routing).
 Requires Python 3.11 or newer; CI runs the fast tests on Python 3.11 and 3.12.
 
 ```bash
-git clone https://github.com/Arcry/mwp-converter-sim.git
-cd mwp-converter-sim
+git clone https://github.com/Arcry/microwave-photonic-converter-sim.git
+cd microwave-photonic-converter-sim
 python3 -m venv .venv
 .venv/bin/python -m pip install -e ".[app]"
 ```
