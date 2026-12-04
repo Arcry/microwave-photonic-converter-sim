@@ -24,4 +24,4 @@ First packaged release. The full list of modelled effects is in the
 - Packaging with `pyproject.toml` (extras `app` and `dev`), a GitHub Actions workflow running the
   fast tests and pyflakes on Python 3.11 and 3.12, MIT license and `CITATION.cff`.
 
-[1.0.0]: https://github.com/Arcry/microwave-photonic-converter-sim/releases/tag/v1.0.0
+[1.0.0]: https://github.com/Arcry/microwave-photonic-converter-sim/releases/tag/1.0.0
