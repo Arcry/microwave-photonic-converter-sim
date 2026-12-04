@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata from this file."
+type: software
+title: "mwp-converter-sim: time-domain simulator of a multi-band microwave-photonic frequency converter"
+authors:
+  - family-names: Shcherbinin
+    given-names: Andrei
+    orcid: "https://orcid.org/0009-0008-7195-3673"
+    affiliation: "Independent researcher"
+version: 1.0.0
+date-released: 2026-12-04
+license: MIT
+repository-code: "https://github.com/Arcry/mwp-converter-sim"
+keywords:
+  - microwave photonics
+  - frequency converter
+  - satellite transponder
+  - Mach-Zehnder modulator
+  - simulation
+abstract: >-
+  Time-domain simulator of a multi-band microwave-photonic frequency converter for satellite
+  transponders. It models K-to-N carrier routing through a shared Mach-Zehnder modulator, PSK and
+  16/32APSK signals, component bandwidths, per-branch impairments (modulator bias, laser power) and
+  a range of noise and distortion sources, and reports EVM, BER (SER for APSK),
+  carrier-to-interference ratio, noise-power ratio and a per-source noise budget. Line amplitudes
+  are checked against closed-form expressions and a multitone expansion.
