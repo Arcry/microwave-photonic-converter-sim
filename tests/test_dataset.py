@@ -1,0 +1,269 @@
+"""Генератор размеченных наборов данных: развёртка спецификации, запись сценария, куски на диске, CLI.
+
+Генерация — только на configs/dataset_smoke.toml (в tmp_path).
+"""
+import json
+import subprocess
+import sys
+from collections import Counter
+
+import numpy as np
+import pytest
+
+import conftest
+from mwp_converter.analytic import envelope_model
+from mwp_converter.dataset import cli, record
+from mwp_converter.dataset.record import LINE_NAMES, NB_NAMES, NC_NAMES, build_config, line_col, make_record, slug
+from mwp_converter.dataset.spec import build_plan, load_spec, scenarios
+from mwp_converter.dataset.writer import generate, shard_paths
+
+CFG = conftest.ROOT / "configs"
+# допуски: ×3 от измеренной максимальной |nc − nb| на контрольных строках smoke, дБ (docs/model_ru.md). Запись smoke —
+# 128 символов при полу EVM 8-17 %, поэтому разности большие; тест ловит только грубые ошибки (знак, единицы, сдвиг профиля)
+TOL_NBNC = {"input C/N + NF": 2.6, "RIN + linewidth": 13.7, "PD shot + thermal": 23.7, "amplifier after PD": 21.3,
+            "EDFA ASE": 7.5, "LO phase noise (synth)": 9.5}
+
+
+@pytest.fixture(scope="module")
+def smoke():
+    return load_spec(CFG / "dataset_smoke.toml")
+
+
+@pytest.fixture(scope="module")
+def smoke_dir(tmp_path_factory, smoke):
+    out = tmp_path_factory.mktemp("smoke")
+    res = generate(smoke, out, workers=1, log=lambda *_: None)
+    assert res["computed"] == res["shards"] == 3                # 11 сценариев по 5 в куске
+    return out
+
+
+def _read_shard(out, n):
+    import h5py
+    import pandas as pd
+
+    p_sig, p_lite = shard_paths(out, n)
+    df = pd.read_parquet(p_lite)
+    sig = {}
+    with h5py.File(p_sig) as f:
+        for sid in f:
+            sig[sid] = {k: f[sid][k][()] for k in f[sid]}
+    return df, sig
+
+
+def test_scenarios_deterministic(smoke):
+    a, b = scenarios(smoke), scenarios(smoke)
+    assert a == b
+    assert json.loads(json.dumps(a)) == a                      # сценарий — чистый JSON
+    assert scenarios(smoke, limit=5) == a[:5]                  # префикс не зависит от limit
+    assert len({s["scenario_id"] for s in a}) == len(a)
+    assert {s["layer"] for s in a} >= {"distinct"}              # блок «различимость» присутствует
+
+
+def test_v1_shares_and_band_fit():
+    spec = load_spec(CFG / "dataset_v1.toml")
+    scs = scenarios(spec, limit=2000)
+    assert len(scs) == 2000
+    fam = Counter(s["family"] for s in scs)
+    want = {f["name"]: f["share"] for f in spec["family"]}
+    for k, v in want.items():
+        assert abs(fam[k] / 2000 - v) < 0.03, (k, fam[k] / 2000)
+    lay = Counter(s["layer"] for s in scs)
+    for k, v in {"healthy": 0.40, "single": 0.45, "multi": 0.15}.items():
+        assert abs(lay[k] / 2000 - v) < 0.03, (k, lay[k] / 2000)
+    # сочетания, не помещающиеся в диапазон несущих семейства, отбракованы; шаг не меньше 1,33 R_s
+    rng_ = {f["name"]: f["carriers_GHz"] for f in spec["family"]}
+    for s in scs:
+        p = s["plan"]
+        fc = [c["f_GHz"] for c in p["carriers"]]
+        lo, hi = rng_[p["family"]]
+        assert min(fc) - (1 + p["alpha"]) * p["Rs"] / 2 >= lo - 1e-9
+        assert max(fc) + (1 + p["alpha"]) * p["Rs"] / 2 <= hi + 1e-9
+        if p["K"] > 1:
+            assert min(np.diff(fc)) >= 1.33 * p["Rs"] - 1e-3
+
+
+def test_v1_plan_check_flag_matches_out_lines():
+    spec = load_spec(CFG / "dataset_v1.toml")
+    for s in scenarios(spec, limit=300):
+        p = s["plan"]
+        out = {r["channel"] - 1 for r in build_plan(p).check(p["Rs"], p["alpha"]) if r["level"] == "out"}
+        assert out == {i for i, v in enumerate(p["out_lines"]) if v}
+
+
+def test_record_fields(smoke_dir, smoke):
+    scs = scenarios(smoke)
+    df, sig = _read_shard(smoke_dir, 0)
+    s0 = scs[0]
+    N = s0["plan"]["N"]
+    assert len(df) == sum(s["plan"]["N"] for s in scs[:5])
+    row = df.iloc[0]
+    assert row.scenario_id == s0["scenario_id"] and row.sps % 64 == 0 and row.sps % row.sps_rec == 0
+    assert 16 <= row.sps_rec <= 64 and (row.sps_rec & (row.sps_rec - 1)) == 0
+    for col in ("evm_pct", "snr_evm_dB", "env_ci_dB", "env_ci_imd_dB", "dc_A", "fs_Hz", "spec_hash", "sim_version",
+                "main_cause", "active", "inverted", "plan_out", "carriers_GHz", "t_sec"):
+        assert col in df.columns, col
+    for nm in NC_NAMES:
+        assert f"nc_{slug(nm)}" in df.columns
+    for nm in NB_NAMES:
+        assert f"nb_{slug(nm)}" in df.columns
+    for nm in LINE_NAMES:
+        assert line_col(nm) in df.columns, nm
+    assert len({line_col(nm) for nm in LINE_NAMES}) == len(LINE_NAMES)
+    assert json.loads(row.scenario_json) == s0                 # все истинные параметры плана и сценария
+    assert len(np.asarray(row.psd_wide)) == 4096 and len(np.asarray(row.psd_band)) == 1024
+    n_sym = s0["n_sym"]
+    assert len(row.symbols_re) == len(row.symbols_im) == s0["plan"]["K"] * n_sym
+    g = sig[s0["scenario_id"]]
+    n_rec = n_sym * int(row.sps_rec)
+    assert g["x"].shape == (n_rec,) and g["x"].dtype == np.complex64
+    assert g["y_pre"].shape == (N, n_rec) and g["y_pre"].dtype == np.complex64
+    assert g["y_sym"].shape == (N, n_sym - 64) and g["y_sym"].dtype == np.complex64
+    assert g["y_idx"].tolist() == list(range(32, n_sym - 32))
+    # инверсия: ветка со вторым гетеродином выше — признак в метках, y_pre не сопряжён
+    assert set(df.inverted) <= {True, False}
+    assert np.asarray(row.psd_wide).dtype == np.float32 and np.asarray(row.psd_band).dtype == np.float32
+    import h5py
+
+    with h5py.File(shard_paths(smoke_dir, 0)[0]) as f:
+        assert json.loads(f[s0["scenario_id"]].attrs["scenario_json"]) == s0
+    # контрольные сценарии: разностные метки заполнены, остальные — NaN
+    ctl = df[df.control]
+    assert len(ctl) and ctl.ctl_ci_imd_dB.notna().all() and ctl.nb_distortion_floor.notna().all()
+    assert df[~df.control].ctl_ci_imd_dB.isna().all()
+    # bias2_err: при |bias2_err| <= 1 % формулы шума считаются при bias2_err = 0 (признак в метке), при большем — NaN
+    small = df[(df.bias2_err.abs() <= 0.01) & (df.bias2_err != 0)]
+    assert len(small) and small.nc_bias2_zeroed.all() and small.nc_rin_linewidth.notna().all()
+    large = df[df.bias2_err.abs() > 0.01]
+    assert not large.nc_bias2_zeroed.any() and large.nc_rin_linewidth.isna().all()
+    # слои и значения main_cause согласованы
+    assert (df[df.layer == "healthy"].main_cause.isin(["healthy", "plan_out"])).all()
+
+
+def test_two_runs_bitwise_identical(smoke_dir, smoke, tmp_path):
+    res = generate(smoke, tmp_path, workers=2, limit=5, log=lambda *_: None)
+    assert res["computed"] == 1
+    d0, s0 = _read_shard(smoke_dir, 0)
+    d1, s1 = _read_shard(tmp_path, 0)
+    import pandas as pd
+
+    arr = ("psd_wide", "psd_band", "symbols_re", "symbols_im", "carriers_GHz", "loss_dB")
+    cols = [c for c in d0.columns if c not in ("t_sec", "t_cpu_sec")]
+    pd.testing.assert_frame_equal(d0[[c for c in cols if c not in arr]], d1[[c for c in cols if c not in arr]])
+    for c in arr:
+        assert all(np.array_equal(np.asarray(u), np.asarray(v)) for u, v in zip(d0[c], d1[c])), c
+    assert s0.keys() == s1.keys()
+    for sid in s0:
+        for k in s0[sid]:
+            assert np.array_equal(s0[sid][k], s1[sid][k]), (sid, k)
+
+
+def test_resume_skips_done_shards(smoke_dir, smoke):
+    res = generate(smoke, smoke_dir, workers=1, log=lambda *_: None)
+    assert (res["computed"], res["skipped"]) == (0, 3)
+    p_sig, p_lite = shard_paths(smoke_dir, 2)
+    keep = shard_paths(smoke_dir, 0)[1].stat().st_mtime_ns
+    p_lite.unlink()                                             # кусок без lite считается неготовым
+    res = generate(smoke, smoke_dir, workers=1, log=lambda *_: None)
+    assert (res["computed"], res["skipped"]) == (1, 2)
+    assert p_lite.exists() and shard_paths(smoke_dir, 0)[1].stat().st_mtime_ns == keep
+    assert not list(smoke_dir.rglob("*.tmp"))
+
+
+def test_resume_limit_and_spec_change(smoke, tmp_path):
+    log = []
+    res = generate(smoke, tmp_path, workers=1, limit=7, log=log.append)     # неполный хвост куска не пишется
+    assert (res["shards"], res["computed"]) == (1, 1) and any("целые куски" in m for m in log)
+    assert not shard_paths(tmp_path, 1)[1].exists()
+    res = generate(smoke, tmp_path, workers=1, log=lambda *_: None)           # дорасчёт: кусок 0 пропущен, 1 и 2 посчитаны
+    assert (res["computed"], res["skipped"]) == (2, 1)
+    # другая спецификация (другой хэш) в том же каталоге — ошибка, а не тихий пропуск
+    other = json.loads(json.dumps(smoke))
+    other["dataset"]["note"] = "x"
+    with pytest.raises(ValueError, match="другой спецификации"):
+        generate(other, tmp_path, workers=1, log=lambda *_: None)
+    # кусок другого состава — ошибка
+    with pytest.raises(ValueError, match="другого состава"):
+        generate(smoke, tmp_path, workers=1, scenarios=scenarios(smoke)[1:], log=lambda *_: None)
+
+
+def test_nb_nc_comparable(smoke_dir):
+    """`nb_*` — вклад источника (−10 lg Δ(1/SNR) к полу), как `nc_*`; на контрольных строках smoke разность измерена."""
+    import pandas as pd
+
+    df = pd.concat([_read_shard(smoke_dir, n)[0] for n in range(3)])
+    c = df[df.control]
+    names = [n for n in NC_NAMES if n in NB_NAMES and n not in ("LO phase noise (DVB-S2, ref.)", "drivers (OIP3, HD2)",
+                                                               "bias drift (1 draw)")]   # у последних трёх замкнутой формулы нет
+    worst = {}
+    for n in names:
+        d = (c[f"nc_{slug(n)}"] - c[f"nb_{slug(n)}"]).abs().dropna()
+        assert len(d) > 0, n
+        worst[n] = float(d.max())
+    for n, v in worst.items():
+        assert v < TOL_NBNC[n], (n, v)
+
+
+def test_explicit_scenarios_file(smoke, tmp_path):
+    scs = scenarios(smoke, limit=3)
+    f = tmp_path / "list.json"
+    f.write_text(json.dumps(scs[1:3]))
+    out = tmp_path / "out"
+    cli.main(["generate", "--spec", str(CFG / "dataset_smoke.toml"), "--out", str(out), "--workers", "1",
+              "--scenarios", str(f)])
+    df, sig = _read_shard(out, 0)
+    assert set(df.scenario_id) == {s["scenario_id"] for s in scs[1:3]}
+    assert set(sig) == set(df.scenario_id)
+
+
+def test_cli_list_and_report(smoke_dir, capsys):
+    cli.main(["list", "--spec", str(CFG / "dataset_smoke.toml")])
+    out = capsys.readouterr().out
+    assert "сценариев 11" in out and "семейства:" in out
+    cli.main(["report", "--out", str(smoke_dir), "--spec", str(CFG / "dataset_smoke.toml")])
+    out = capsys.readouterr().out
+    assert "процессорное время на сценарий" in out and "оценка полной генерации по замеру" in out and "различимость источников" in out and "laser_power" in out
+
+
+def _ideal(cfg):
+    """Идеальный вариант конфига (без шумов и неидеальностей, идеальные компоненты) — для сверки с огибающей моделью."""
+    from dataclasses import replace
+
+    from mwp_converter.params import Components, Impairments
+
+    return replace(cfg, imp=Impairments(), comps=Components(bpf=cfg.comps.bpf))
+
+
+@pytest.mark.parametrize("fam", ["S1", "S2"])
+def test_y_pre_matches_envelope_model(smoke, monkeypatch, fam):
+    # остаток y_pre по МНК: коэффициент · огибающая модель (+ сопряжение при инверсии) + линии гетеродина в полосе записи
+    monkeypatch.setattr(record, "build_config", lambda sc: _ideal(build_config(sc)))
+    sc = next(s for s in scenarios(smoke) if s["family"] == fam and s["layer"] != "distinct")
+    sc = dict(sc, control=False)
+    rec = make_record(sc)
+    plan = build_plan(sc["plan"])
+    row = rec["labels"][0]
+    fs_rec = row["sps_rec"] * row["Rs_GBd"] * 1e9
+    x = rec["x"].astype(complex)
+    y = rec["y_pre"][0].astype(complex)
+    env = envelope_model(x, sc["params"]["beta_m"])
+    inv = row["inverted"]
+    ref = np.conj(env) if inv else env
+    t = np.arange(len(y)) / fs_rec
+    fi, f_cen = plan.f_lo_GHz[0], row["f_cen_out_GHz"]
+    cols = [ref]
+    for n in range(13):                                         # линии гетеродина n·f_i, попавшие в полосу записи
+        d = (n * fi - f_cen) * 1e9
+        if abs(d) < fs_rec / 2:
+            cols.append(np.exp(2j * np.pi * d * t))
+    A = np.stack(cols, 1)[len(y) // 20:-len(y) // 20]
+    b = y[len(y) // 20:-len(y) // 20]
+    w = np.linalg.lstsq(A, b, rcond=None)[0]
+    res_dB = 10 * np.log10(np.sum(np.abs(b - A @ w) ** 2) / np.sum(np.abs(w[0] * A[:, 0]) ** 2))
+    assert res_dB < -40
+
+
+def test_core_does_not_import_h5py():
+    code = ("import sys, mwp_converter, mwp_converter.dataset.spec, mwp_converter.dataset.record, "
+            "mwp_converter.dataset.cli; print('h5py' in sys.modules)")
+    out = subprocess.run([sys.executable, "-c", code], cwd=conftest.ROOT, capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"

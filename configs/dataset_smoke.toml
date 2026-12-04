@@ -1,0 +1,137 @@
+# Спецификация генератора размеченных наборов данных: минимальный набор на низких частотах (для тестов).
+# Все частоты — в ГГц, ширины и скорости — в ГБод. Значения — исходные, уточняются пробным прогоном и сверкой
+# с первоисточниками; диапазоны частот и параметров компонентов — предварительные.
+
+[dataset]
+seed = 7
+n_plans = 2
+n_sym = 128
+alpha = 0.2
+rx_block = 64
+realizations = 2
+out_fraction = 0.0           # без планов с флагом out
+control_fraction = 0.25
+shard_size = 5
+severity = [0.3, 1.0]
+
+[dataset.layers]
+healthy = 0.40
+single = 0.45
+
+[plan]
+wdm_spacing_GHz = 100.0
+rs_GBd = [0.15]
+step_rs = [1.33, 2.0]
+k_values = [1, 2]
+k_weights = [0.5, 0.5]
+n_values = [3, 4]
+n_weights = [0.5, 0.5]
+level_spread_fraction = 0.5
+level_spread_dB = 3.0
+mixed_mod_fraction = 0.3
+mods = [{mod = "psk", M = 4}, {mod = "apsk", M = 16}]
+
+[route_modes]
+independent = 0.40
+same_output = 0.25
+multicast = 0.15
+subband = 0.20
+
+[drive]
+levels = [0.3, 0.9]
+
+[[family]]                               # вход около 6 ГГц, выход около 4 ГГц, гетеродин снизу
+name = "S1"
+share = 0.5
+carriers_GHz = [5.6, 6.4]
+outputs_GHz = [[3.3, 4.5]]
+sideband = "lower"
+lo = "low"
+
+[[family]]                               # то же, гетеродин сверху (инверсия спектра)
+name = "S2"
+share = 0.5
+carriers_GHz = [5.6, 6.4]
+outputs_GHz = [[3.3, 4.5]]
+sideband = "lower"
+lo = "high"
+
+[nominal]                                # номинал (как configs/router_realistic.toml)
+beta1 = 1.0
+Vpi = 2.0
+P_dBm = 10.0
+R = 0.7
+RL = 50.0
+Tc = 25.0
+eq_taps = 11
+er_dB = 30.0
+rin_dBHz = -150.0
+linewidth_Hz = 1.0e6
+loss_dB = [5.0, 3.0, 5.0, 3.0]           # МЦМ1, MUX, МЦМ2, DEMUX
+input_cn_dB = 20.0
+nf_lna_dB = 2.0
+g_lna_dB = 30.0
+nf_driver_dB = 8.0
+input_bw_factor = 2.0
+amp_nf_dB = 3.0
+edfa_G_dB = 16.0
+edfa_NF_dB = 5.0
+edfa_lambda_nm = 1550.0
+lo_offset_dB = 0.0                       # сдвиг профиля фазового шума synth_typical, дБ
+oip3_dBm = 33.0
+hd2_lo_dBc = -30.0
+hd2_sig_dBc = -40.0
+mzm_kind = "skin"
+mzm_f3dB_GHz = 40.0
+pd_kind = "rc"
+pd_f3dB_GHz = 50.0
+pd_order = 1
+wdm_kind = "supergauss"
+wdm_f3dB_GHz = 80.0
+wdm_order = 2
+wdm_isolation_dB = 25.0
+bpf_kind = "ellip"
+bpf_order = 8
+bpf_bw_factor = 1.05                     # ширина = bw_factor * (1 + alpha) * R_s
+bpf_ripple_dB = 0.5
+bpf_stop_dB = 40.0
+
+[healthy]                                # исправный слой: диапазоны [мин, макс] (или сигма / полуразмах)
+beta1 = [0.8, 1.53]
+er_dB = [25.0, 35.0]
+bias_sigma = 0.005                       # сигма ухода смещения МЦМ1 (по веткам) и МЦМ2, доля Vpi
+laser_dP_dB = 0.5                        # полуразмах отклонения мощности лазера по веткам, дБ
+rin_dBHz = [-155.0, -145.0]
+linewidth_Hz = [1.0e5, 2.0e6]
+loss_dB_pm = 1.0                         # разброс каждой из четырёх потерь, ± дБ
+edfa_G_dB = [14.0, 18.0]
+edfa_NF_dB = [4.5, 6.0]
+R = [0.6, 0.8]
+amp_nf_dB = [2.0, 4.0]
+input_cn_dB = [12.0, 30.0]
+lo_offset_dB = [-5.0, 5.0]
+oip3_dBm = [30.0, 36.0]
+mzm_f3dB_GHz = [30.0, 45.0]
+pd_f3dB_GHz = [40.0, 60.0]
+wdm_isolation_dB = [22.0, 30.0]
+bpf_order = [6, 8]
+
+[degraded]                               # края деградированного слоя
+bias_err_max = 0.10                      # уход смещения МЦМ1 (одна ветка) и МЦМ2, доля Vpi
+laser_drop_dB_max = 6.0                  # падение мощности лазера одной ветки
+rin_dBHz = -125.0
+edfa_G_dB = 6.0                          # усиление или шум-фактор (по выбору)
+edfa_NF_dB = 9.0
+bpf_detune_frac_max = 0.5                # расстройка центра BPF одной ветки, доля полосы
+lo_offset_dB = 15.0
+oip3_dBm = 22.0
+
+[estimate]
+core_s_per_Msample = 7.9
+peak_B_per_sample = 750
+control_factor = 15
+mem_limit_GB = 24
+
+[distinguish]
+n_per_point = 1
+sources = ["rin", "laser_power"]

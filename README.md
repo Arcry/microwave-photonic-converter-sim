@@ -47,7 +47,7 @@ route any carrier to any output frequency (K → N routing).
   `tests/test_quadrature_16.py`).
 - Multi-carrier lines and IM3 products agree with a Jacobi-Anger multitone expansion
   (`analytic.lines_multitone`, `tests/test_lines_multitone.py`).
-- 245 tests in total: 236 fast and 9 marked `slow`.
+- 258 tests in total: 249 fast and 9 marked `slow`.
 
 ## Installation
 
@@ -100,6 +100,14 @@ at any point of the chain.
 Notebook: `notebooks/demo.ipynb`. It loads configs from `../configs/`, so run it from the
 `notebooks/` folder.
 
+## Dataset generator
+
+`mwp-dataset` (extra `dataset`: `pip install -e ".[dataset]"`) expands a TOML specification into a list of
+scenarios (frequency plan × drive level × impairment set), simulates each one and writes labelled records in shards:
+signal envelopes and photocurrents in HDF5, labels, spectra and symbols in Parquet. Commands: `list` (counts and
+cost estimate, no simulation), `generate` (resumable, parallel) and `report`. Specifications live in
+`configs/dataset_*.toml`; see `docs/model_ru.md`.
+
 ## Configurations
 
 | File | Contents |
@@ -109,6 +117,7 @@ Notebook: `notebooks/demo.ipynb`. It loads configs from `../configs/`, so run it
 | `configs/router.toml` | Carrier router, ideal: 4 carriers at 29.6–30.2 GHz, 0.15 GBd, each routed to 19.8 GHz |
 | `configs/router_realistic.toml` | Carrier router with losses, noise, EDFA and driver nonlinearity |
 | `configs/example_s21.csv` | Example measured S21 for a `csv` frequency response |
+| `configs/dataset_smoke.toml`, `dataset_pilot.toml`, `dataset_v1.toml` | Dataset generator specifications: a minimal low-frequency set, a small set and the full set |
 
 ## Testing
 

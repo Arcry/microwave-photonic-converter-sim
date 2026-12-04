@@ -20,7 +20,7 @@ def noise_budget(cfg, i=0, cn_dB=None):
 
     База ("distortion floor"): полосы, потери, статические неидеальности (ER, смещение),
     EDFA без ASE (если включён в cfg.imp); все источники шума выключены. Затем каждый источник
-    включается поверх базы по одному: input C/N+NF, фазовый шум гетеродина (synth_typical; маска
+    включается поверх базы по одному: input C/N+NF, фазовый шум гетеродина (synth_typical, а если в cfg.imp задана таблица `lo_profile = "table"` — она; маска
     DVB-S2 — справочно, в сумму не входит), RIN+ширина линии, шум ФД, усилитель после ФД, EDFA ASE,
     драйверы (OIP3/HD2), дрейф смещения (одна реализация). Параметры источников берутся из cfg.imp, а если
     источник там выключен — значения по умолчанию (RIN -150 дБ/Гц, 1 МГц, NF усилителя 3 дБ,
@@ -39,9 +39,11 @@ def noise_budget(cfg, i=0, cn_dB=None):
     rin = ci.rin_dBHz if ci.rin_dBHz is not None else -150.0
     lw = ci.linewidth_Hz if ci.linewidth_Hz > 0 else 1e6
     amp = ci.amp_nf_dB if ci.amp_nf_dB is not None else 3.0
+    lo_kw = (dict(lo_pn=True, lo_profile="table", lo_table=ci.lo_table) if ci.lo_profile == "table" and ci.lo_table
+             else dict(lo_pn=True, lo_profile="synth_typical"))   # профиль-таблица из cfg.imp (например, со сдвигом) учитывается
     src = {
         "input C/N + NF": dict(input_cn_dB=cn),
-        "LO phase noise (synth)": dict(lo_pn=True, lo_profile="synth_typical"),
+        "LO phase noise (synth)": lo_kw,
         "RIN + linewidth": dict(rin_dBHz=rin, linewidth_Hz=lw),
         "PD shot + thermal": dict(pd_noise=True),
         "amplifier after PD": dict(amp_nf_dB=amp),
