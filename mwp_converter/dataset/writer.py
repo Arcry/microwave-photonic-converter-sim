@@ -5,6 +5,8 @@
 """
 import multiprocessing
 import os
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import numpy as np
@@ -119,13 +121,31 @@ def _worker_init():
         pass
 
 
-def _make_pool(workers):
-    """Пул процессов; spawn — чтобы не наследовать потоки и блокировки родителя при fork на Linux и чтобы переменные потоков читались при загрузке numpy в дочернем процессе."""
+def _run(fn, items, workers):
+    """Итератор результатов `fn(item)` в порядке `items`: последовательно при `workers <= 1` или пустом списке, иначе в пуле процессов.
+
+    Пул — ProcessPoolExecutor со spawn: дочерние процессы не наследуют потоки и блокировки родителя (fork на Linux), а
+    переменные `THREAD_VARS` читаются при загрузке numpy в дочернем процессе. Они выставляются на время работы итератора
+    (исполнители создаются по мере отправки задач) и затем возвращаются. Аварийное завершение исполнителя (например, OOM-killer)
+    — RuntimeError, а не вечное ожидание. При любом выходе (в том числе при закрытии итератора) незавершённые задачи отменяются.
+    """
+    items = list(items)
+    if workers <= 1 or not items:
+        yield from map(fn, items)
+        return
     old = {k: os.environ.get(k) for k in THREAD_VARS}
     os.environ.update({k: "1" for k in THREAD_VARS})
+    ex = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"), initializer=_worker_init)
     try:
-        return multiprocessing.get_context("spawn").Pool(workers, initializer=_worker_init)
+        futures = [ex.submit(fn, it) for it in items]
+        for f in futures:
+            try:
+                yield f.result()
+            except BrokenProcessPool as e:
+                raise RuntimeError("процесс-исполнитель завершился аварийно (возможно, не хватило памяти); "
+                                   "уменьшите --workers") from e
     finally:
+        ex.shutdown(wait=True, cancel_futures=True)
         for k, v in old.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -159,18 +179,12 @@ def generate(spec, out, workers=6, limit=None, scenarios=None, log=print):
         if workers * peak_gb > spec["estimate"]["mem_limit_GB"]:
             log(f"ВНИМАНИЕ: workers × пик памяти = {workers * peak_gb:.0f} ГБ больше "
                 f"{spec['estimate']['mem_limit_GB']} ГБ; уменьшите --workers")
-    if workers > 1 and pending:
-        pool = _make_pool(workers)
-        it = pool.imap(make_record_safe, pending, chunksize=1)
-    else:
-        pool, it = None, map(make_record_safe, pending)
+    it = _run(make_record_safe, pending, workers)
     try:
         for n, sh in todo:
             records = [next(it) for _ in sh]
             write_shard(out, n, records)
             log(f"кусок {n:05d}: {len(records)} сценариев")
     finally:
-        if pool is not None:
-            pool.terminate()
-            pool.join()
+        it.close()
     return dict(shards=len(shards), computed=len(todo), skipped=len(shards) - len(todo))
