@@ -120,11 +120,11 @@ def _worker_init():
 
 
 def _make_pool(workers):
-    """Пул процессов; переменные потоков выставляются до запуска дочерних процессов (они читаются при загрузке numpy)."""
+    """Пул процессов; spawn — чтобы не наследовать потоки и блокировки родителя при fork на Linux и чтобы переменные потоков читались при загрузке numpy в дочернем процессе."""
     old = {k: os.environ.get(k) for k in THREAD_VARS}
     os.environ.update({k: "1" for k in THREAD_VARS})
     try:
-        return multiprocessing.Pool(workers, initializer=_worker_init)
+        return multiprocessing.get_context("spawn").Pool(workers, initializer=_worker_init)
     finally:
         for k, v in old.items():
             if v is None:
