@@ -33,4 +33,4 @@ jobs:
         run: python -m pyflakes mwp_converter app.py make_figures.py tests
 
       - name: Быстрые тесты
-        run: python -m pytest tests -q -m "not slow"
+        run: python -m pytest tests -q -m "not slow" -o faulthandler_timeout=600
