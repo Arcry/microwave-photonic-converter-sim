@@ -15,7 +15,7 @@ from mwp_converter.analytic import envelope_model
 from mwp_converter.dataset import cli, record
 from mwp_converter.dataset.record import LINE_NAMES, NB_NAMES, NC_NAMES, build_config, line_col, make_record, slug
 from mwp_converter.dataset.spec import build_plan, load_spec, scenarios
-from mwp_converter.dataset.writer import generate, shard_paths
+from mwp_converter.dataset.writer import _run, generate, shard_paths
 
 CFG = conftest.ROOT / "configs"
 # допуски: ×3 от измеренной максимальной |nc − nb| на контрольных строках smoke, дБ (docs/model_ru.md). Запись smoke —
@@ -267,3 +267,15 @@ def test_core_does_not_import_h5py():
             "mwp_converter.dataset.cli; print('h5py' in sys.modules)")
     out = subprocess.run([sys.executable, "-c", code], cwd=conftest.ROOT, capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"
+
+
+def _die_in_worker(_):
+    """Функция для теста: исполнитель аварийно завершается (как при OOM-killer)."""
+    import os
+
+    os._exit(1)
+
+
+def test_run_broken_worker_raises():
+    with pytest.raises(RuntimeError, match="аварийно"):
+        list(_run(_die_in_worker, [1, 2], workers=2))
