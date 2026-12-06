@@ -77,13 +77,19 @@ def carrier_weights(carriers):
     return np.sqrt(lv / lv.sum())
 
 
-def make_multicarrier_baseband(plan, sim, sps, cw=False, n=None, zero=None):
+def make_multicarrier_baseband(plan, sim, sps, cw=False, n=None, zero=None, pre=None):
     """Композит из K несущих плана: x = sum a_k x_k exp(j 2 pi (f_ck - f_mid) t), без перенормировки.
 
     a_k = sqrt(10^(L_k/10) / sum_j 10^(L_j/10)). У каждой несущей свой seed (sim.seed +
     seed_offset) и порядок и тип созвездия (Carrier.M/Carrier.mod или sim.M/sim.mod). cw=True — немодулированные тона (x_k = 1,
     n отсчётов). zero=k — обнулить a_k без перенормировки остальных (прогон 2 для C/I), zero='all' — все a_k = 0
     (остаются только линии гетеродина: прогон 0).
+    pre — предыскажитель pre(x, fs) -> x' над композитной огибающей на частоте модели (fs, Гц); применяется
+    к x после сложения несущих (в том числе к композиту без несущей zero=k), для zero='all' не применяется
+    (сигнала нет). Эталоны приёмника mb.ref(k) остаются чистыми. Нормировка: после pre огибающая не
+    перенормируется, beta_m относится к неискажённому сигналу (mean|x|^2 = 1); фактический RMS драйва —
+    beta_m·sqrt(mean|mb.x|^2) (в результатах — `drive_rms` = sqrt(mean|mb.x|^2)). Без этого выигрыш
+    предыскажения нельзя отделить от смены драйва. pre=None — композит прежний.
     При K = 1 композит совпадает с make_psk_baseband.
     """
     cs = plan.carriers
@@ -110,6 +116,10 @@ def make_multicarrier_baseband(plan, sim, sps, cw=False, n=None, zero=None):
     x = np.zeros(n_s, complex)
     for ak, c, bb in zip(aw, cs, bbs):
         x = x + ak * bb.x * np.exp(2j * np.pi * (c.f_GHz - f_mid) * 1e9 * t)
+    if pre is not None and zero != "all":
+        x = np.asarray(pre(x, fs))
+        if x.shape != (n_s,):
+            raise ValueError(f"предыскажитель вернул форму {x.shape}, ожидалась ({n_s},)")
     return MultiBaseband(bbs, aw, [c.f_GHz for c in cs], f_mid, x, Ms, mods)
 
 
