@@ -48,6 +48,11 @@ def line_col(name):
     return "line_" + slug(name.replace("+", "_plus_").replace("-", "_minus_"))
 
 
+def align_sps(plan, sim):
+    """Копия `sim` с SpS модели, округлённым вверх до кратного SPS_ALIGN (прореживание до частоты записи целое)."""
+    return replace(sim, SpS=-(-resolve_sps(plan, sim) // SPS_ALIGN) * SPS_ALIGN)
+
+
 def build_config(sc):
     """Config по сценарию (параметры сценария -> SimParams, Impairments, Components)."""
     plan_d, P = sc["plan"], sc["params"]
@@ -56,7 +61,7 @@ def build_config(sc):
                     beta_m=P["beta_m"], Vpi=P["Vpi"], P_dBm=P["P_dBm"], R=P["R"], RL=P["RL"], Tc=P["Tc"],
                     seed=P["seed"], SpS="auto", pulse="rrc", equalizer="lms", eq_taps=int(P["eq_taps"]),
                     rx_block=sc["rx_block"] or None)
-    sim = replace(sim, SpS=-(-resolve_sps(plan, sim) // SPS_ALIGN) * SPS_ALIGN)
+    sim = align_sps(plan, sim)
     imp = Impairments(rin_dBHz=P["rin_dBHz"], linewidth_Hz=P["linewidth_Hz"], er_dB=P["er_dB"], pd_noise=True,
                       bias_err=tuple(P["bias1"]), bias2_err=P["bias2"], laser_dP_dB=tuple(P["dP"]),
                       loss_dB=tuple(P["loss_dB"]), input_cn_dB=P["input_cn_dB"], nf_lna_dB=P["nf_lna_dB"],
@@ -100,6 +105,21 @@ def _psd_band(y, fs_rec):
     return (10 * np.log10(np.fft.fftshift(p) + 1e-40)).astype(np.float32)
 
 
+def rec_x(plan, sim, x):
+    """Композитная входная огибающая на частоте записи: прореживание в SpS/sps_rec раз, complex64 (sim.SpS кратно SPS_ALIGN)."""
+    return signal.resample_poly(x, 1, int(sim.SpS) // rec_sps(plan, sim)).astype(np.complex64)
+
+
+def rec_y(plan, sim, i, I):
+    """Фототок ветки i на частоте записи (sim.SpS кратно SPS_ALIGN): перенос на нуль с перенесённой середины входной
+    полосы, ФНЧ и прореживание, complex64. Возвращает (y, f_cen): f_cen — перенесённая середина полосы, ГГц."""
+    fs = int(sim.SpS) * sim.Rs * 1e9
+    f_cen = plan._transfer(i, plan.f_mid())
+    t = np.arange(len(I)) / fs
+    y = signal.resample_poly(I * np.exp(-2j * np.pi * f_cen * 1e9 * t), 1, int(sim.SpS) // rec_sps(plan, sim))
+    return y.astype(np.complex64), f_cen
+
+
 def _f(v):
     return NAN if v is None else float(v)
 
@@ -126,13 +146,10 @@ def make_record(sc):
     sps = int(sim.SpS)
     fs = sps * sim.Rs * 1e9
     srec = rec_sps(plan, sim)
-    D = sps // srec
     fs_rec = srec * sim.Rs * 1e9
     tx = make_multicarrier_baseband(plan, sim, sps)
     results = run_all(plan, sim, imp, comps, baseband=tx, keep_fields=False)
-    n = len(tx.x)
-    t = np.arange(n) / fs
-    x_rec = signal.resample_poly(results[0].meta["x"], 1, D).astype(np.complex64)
+    x_rec = rec_x(plan, sim, results[0].meta["x"])
     a = carrier_weights(plan.carriers)
     betas = list(sim.beta_m * a)
     fcs = [c.f_GHz for c in plan.carriers]
@@ -144,8 +161,7 @@ def make_record(sc):
         I = res.I
         k = plan.routes[i].carrier
         f_out, sb = plan.line_info(i)
-        f_cen = plan._transfer(i, plan.f_mid())            # перенесённая середина входной полосы, ГГц
-        y = signal.resample_poly(I * np.exp(-2j * np.pi * f_cen * 1e9 * t), 1, D).astype(np.complex64)
+        y, f_cen = rec_y(plan, sim, i, I)
         pw, nper, pool = _psd_wide(I, fs)
         Ib = apply_bpf(I, fs, plan, sim, comps.bpf, i)
         rx, _ = receive_line(Ib, fs, f_out, sb, sim, tx, trim=TRIM, carrier=k)

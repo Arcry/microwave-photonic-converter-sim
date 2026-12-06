@@ -47,7 +47,7 @@ route any carrier to any output frequency (K → N routing).
   `tests/test_quadrature_16.py`).
 - Multi-carrier lines and IM3 products agree with a Jacobi-Anger multitone expansion
   (`analytic.lines_multitone`, `tests/test_lines_multitone.py`).
-- 258 tests in total: 249 fast and 9 marked `slow`.
+- 267 tests in total: 258 fast and 9 marked `slow`.
 
 ## Installation
 
