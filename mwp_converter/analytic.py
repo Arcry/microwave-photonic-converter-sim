@@ -225,7 +225,7 @@ def _envelope_slot_power(x, fs, sps, f0_GHz, bw_GHz):
     return band_power(f / 1e9, p, f0_GHz, bw_GHz)
 
 
-def ci_envelope(plan, sim, tx, i):
+def ci_envelope(plan, sim, tx, i, comps=None):
     """C/I ветки i по огибающей модели: определения `interference.ci_runs` на огибающих.
 
     P1 — мощность огибающей модели в слоте несущей (окно (1+alpha)*Rs) при всех несущих; P2 — то же
@@ -233,6 +233,11 @@ def ci_envelope(plan, sim, tx, i):
     линейной модели 2 beta_m x (несущая k обнулена), IMD = max(P2 - ACI, 0). Линий гетеродина нет
     (P0 = 0). tx — MultiBaseband без обнулённых несущих. Возвращает dict: carrier, P1, P2, ACI, IMD,
     ci_dB (C/P2), ci_aci_dB, ci_imd_dB (дБ; все три ограничены 100 дБ, как `cap` в `ci_runs(split=True)`).
+    comps — полосы компонентов: вес несущей j умножается на h_j = |H_мцм2(f_cj)| (АЧХ МЦМ2 ослабляет драйвер
+    на частоте несущей; у `skin` фаза нулевая, учитывается только модуль), эффективный композит
+    x_eff = x + sum_j (h_j - 1) a_j x_j exp(j2pi (f_cj - f_mid) t). С comps аргумент tx должен быть без
+    предыскажителя (pre=None). comps=None — прежние числа. АЧХ WDM, ФД и МЦМ1 в C/I огибающей не входят:
+    ФД и МЦМ1 масштабируют C и I одинаково, а WDM — приближение (остаток измерен, см. docs/model_ru.md).
     """
     from .params import resolve_sps
 
@@ -242,8 +247,16 @@ def ci_envelope(plan, sim, tx, i):
     bw = (1 + sim.alpha_eff) * sim.Rs
     f0 = plan.carriers[k].f_GHz - plan.f_mid()           # слот несущей в композите (центр — f_mid)
     t = np.arange(len(tx.x)) / fs
-    x2 = tx.x - tx.a[k] * tx.carriers[k].x * np.exp(2j * np.pi * f0 * 1e9 * t)
-    P1 = _envelope_slot_power(envelope_model(tx.x, sim.beta_m), fs, sps, f0, bw)
+    ck = tx.a[k] * tx.carriers[k].x * np.exp(2j * np.pi * f0 * 1e9 * t)
+    x = tx.x
+    if comps is not None:
+        h = [float(np.abs(comps.mzm2_rf.H(np.array([c.f_GHz * 1e9])))[0]) for c in plan.carriers]
+        f_mid = plan.f_mid()
+        for j, c in enumerate(plan.carriers):
+            x = x + (h[j] - 1) * tx.a[j] * tx.carriers[j].x * np.exp(2j * np.pi * (c.f_GHz - f_mid) * 1e9 * t)
+        ck = h[k] * ck
+    x2 = x - ck
+    P1 = _envelope_slot_power(envelope_model(x, sim.beta_m), fs, sps, f0, bw)
     P2 = _envelope_slot_power(envelope_model(x2, sim.beta_m), fs, sps, f0, bw)
     aci = _envelope_slot_power(2 * sim.beta_m * x2, fs, sps, f0, bw)
     C = max(P1 - P2, 1e-300)

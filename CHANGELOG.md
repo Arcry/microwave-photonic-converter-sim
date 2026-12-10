@@ -21,6 +21,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Changed
 
+- `analytic.ci_envelope`: optional parameter `comps` applies the MZM2 frequency response to the carrier weights
+  (default `None` keeps the previous numbers bit for bit).
 - The dataset worker pool uses the `spawn` start method.
 - `budget.noise_budget`: the LO phase-noise row uses the table profile from the configuration.
 - Zenodo DOI added to the README and `CITATION.cff`.

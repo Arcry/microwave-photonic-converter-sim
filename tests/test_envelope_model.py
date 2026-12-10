@@ -10,6 +10,7 @@ from mwp_converter.analytic import ci_envelope, envelope_model
 from mwp_converter.interference import ci_runs
 from mwp_converter.model import run_channel
 from mwp_converter.params import Impairments, load_config, quick, resolve_sps
+from mwp_converter.response import Response
 from mwp_converter.signals import make_multicarrier_baseband
 
 # допуски на остаток, дБ: измеренное (router.toml, идеальные компоненты, 512 символов) -81,1 / -81,3 / -74,0
@@ -100,3 +101,65 @@ def test_ci_envelope_vs_ci_runs(beta_m):
     assert e["ci_dB"] == pytest.approx(r["ci_dB"], abs=TOL_CI_DB)
     assert e["ci_imd_dB"] == pytest.approx(r["ci_imd_dB"], abs=TOL_CI_DB)
     assert e["ci_aci_dB"] >= r["ci_aci_dB"] - TOL_CI_DB
+
+
+# ---------- ci_envelope с АЧХ МЦМ2 (comps) против ci_runs на сценариях configs/dataset_pilot.toml ----------
+# Эталон — ci_runs с идеальным WDM и без шумов. Измерено (огибающая с comps минус симулятор, дБ; ci_dB / ci_imd_dB):
+#   P0013-d4-r0/0 (beta_m 1,1):  -0,63 / -0,64;   P0013-d2-r1/0 (0,33): -0,29 / -0,68;
+#   P0007-d2-r1/1 (0,33): ci_dB +1,98 (помеха у численного пола: P2/P0 ~ 1,3, разбиение ACI неустойчиво — не проверяется) / ci_imd_dB +0,85.
+# Допуск — ×2 от максимума проверяемых величин (0,85), не больше 2,0 дБ.
+TOL_CI_COMPS_DB = 1.7
+# (сценарий, ветка, проверять ли ci_dB)
+CI_COMPS_BRANCHES = [("P0013-d4-r0", 0, True), ("P0013-d2-r1", 0, True), ("P0007-d2-r1", 1, False)]
+# остаток при WDM из сценария (огибающая с comps минус симулятор, ci_imd_dB, дБ): P0013-d4-r0/0 -1,14; P0007-d2-r1/1 -0,71;
+# P0013-d2-r1/0 -1,09; P0014-d4-r0/1 -2,12 (WDM ослабляет и C, и I; формулы нет). Проверяется только неравенство.
+TOL_WDM_RESIDUAL_DB = 1.0
+
+
+def _pilot_scenarios():
+    from mwp_converter.dataset.spec import load_spec, scenarios
+    return {s["scenario_id"]: s for s in scenarios(load_spec("configs/dataset_pilot.toml"))}
+
+
+def _envelope_and_runs(sc, i, ideal_wdm):
+    from mwp_converter.dataset.record import build_config
+    from mwp_converter.response import Response
+    cfg = build_config(sc)
+    ref = replace(cfg, comps=replace(cfg.comps, wdm=Response())) if ideal_wdm else cfg
+    tx = make_multicarrier_baseband(cfg.plan, cfg.sim, resolve_sps(cfg.plan, cfg.sim))
+    return ci_envelope(cfg.plan, cfg.sim, tx, i, comps=cfg.comps), ci_runs(ref, i, imp=Impairments())
+
+
+def test_ci_envelope_comps_default_and_ideal():
+    """comps=None — прежний вызов; идеальные Response() в comps дают те же числа (до 1e-12)."""
+    cfg = quick(load_config("configs/router.toml"))
+    ideal = replace(cfg.comps, mzm1_rf=Response(), mzm2_rf=Response(), pd=Response(), wdm=Response())
+    tx = make_multicarrier_baseband(cfg.plan, cfg.sim, resolve_sps(cfg.plan, cfg.sim))
+    for i in (0, 3):
+        a = ci_envelope(cfg.plan, cfg.sim, tx, i)
+        b = ci_envelope(cfg.plan, cfg.sim, tx, i, comps=None)
+        c = ci_envelope(cfg.plan, cfg.sim, tx, i, comps=ideal)
+        assert a == b
+        for key in ("P1", "P2", "ACI", "IMD"):
+            assert c[key] == pytest.approx(a[key], rel=1e-12, abs=0)
+
+
+def test_ci_envelope_comps_vs_ci_runs_ideal_wdm():
+    """Огибающая с АЧХ МЦМ2 против симулятора с идеальным WDM: расхождение в пределах допуска."""
+    scs = _pilot_scenarios()
+    for sid, i, check_ci in CI_COMPS_BRANCHES:
+        e, r = _envelope_and_runs(scs[sid], i, ideal_wdm=True)
+        assert e["ci_imd_dB"] == pytest.approx(r["ci_imd_dB"], abs=TOL_CI_COMPS_DB), (sid, i)
+        if check_ci:
+            assert e["ci_dB"] == pytest.approx(r["ci_dB"], abs=TOL_CI_COMPS_DB), (sid, i)
+
+
+def test_ci_envelope_comps_wdm_residual():
+    """С WDM из сценария остаток не нормируется (формулы WDM нет): симулятор не ниже огибающей минус 1 дБ."""
+    scs = _pilot_scenarios()
+    for sid, i, check_ci in (("P0013-d4-r0", 0, True), ("P0007-d2-r1", 1, False), ("P0013-d2-r1", 0, True),
+                             ("P0014-d4-r0", 1, True)):
+        e, r = _envelope_and_runs(scs[sid], i, ideal_wdm=False)
+        assert r["ci_imd_dB"] >= e["ci_imd_dB"] - TOL_WDM_RESIDUAL_DB, (sid, i)
+        if check_ci:                       # на P0007-d2-r1/1 ci_dB с WDM +1,16 дБ (помеха у численного пола) — не проверяется
+            assert r["ci_dB"] >= e["ci_dB"] - TOL_WDM_RESIDUAL_DB, (sid, i)
