@@ -8,6 +8,18 @@ from scipy.special import jv
 
 from .response import effective_betas
 
+# усечение линий оптического поля (`field_lines`)
+FIELD_N_MAX = 6           # |n| — порядок по гетеродину
+FIELD_ORDER_MAX = 3       # суммарный порядок продукта МЦМ2: sum |m_k|
+FIELD_REL_MIN = 1e-4      # линии с амплитудой c_n d_p меньше этой доли наибольшей отбрасываются
+
+# флаги `noise_approx`: формула — приближение
+WDM_APPROX_dB = 0.5       # ослабление WDM на f_out или 2 f_i больше этого — RIN и ASE без поправки WDM — приближение
+WDM_ACCEPTED = {"RIN + linewidth": True, "EDFA ASE": True}   # поправка WDM принята (измерение в docs/model_ru.md)
+INPUT_BW_ACCEPTED = True  # поправка входного BPF принята
+INPUT_BETA_MAX = 0.7      # входной C/N: при beta_m выше формула не учитывает компрессию МЦМ2 — приближение
+INPUT_EDGE_K = 4          # входной C/N: крайняя несущая при K не меньше этого без поправки BPF — приближение
+
 # имя линии -> (k_i, k_c): частота |k_i*f_i + k_c*f_c|
 LINE_COEFFS = {
     "DC": (0, 0), "fi": (1, 0), "2fi": (2, 0), "3fi": (3, 0), "fc": (0, 1), "3fc": (0, 3),
@@ -266,6 +278,159 @@ def ci_envelope(plan, sim, tx, i, comps=None):
                 ci_aci_dB=cap(aci), ci_imd_dB=cap(imd))
 
 
+def _m_vectors(K, order):
+    """Все целочисленные векторы длины K с суммой модулей не больше order: массив (V, K), нулевой — первый."""
+    out = [np.zeros(K, int)]
+
+    def rec(prefix, left):
+        if len(prefix) == K:
+            if any(prefix):
+                out.append(np.array(prefix))
+            return
+        for m in range(-left, left + 1):
+            rec(prefix + [m], left - abs(m))
+
+    if K:
+        rec([], order)
+    return np.array(out)
+
+
+def field_lines(cfg, i, n_max=FIELD_N_MAX, order=FIELD_ORDER_MAX, rel_min=FIELD_REL_MIN):
+    """Линии оптического поля на ФД ветки i (модель `model._branch`, CW-вход, без шумов и драйверов).
+
+    Цепь: лазер -> МЦМ1 -> MUX (АЧХ WDM по полю) -> T2 (МЦМ2) -> DEMUX (та же АЧХ) -> ФД. Поле МЦМ при
+    смещении theta_b и ER: T = A e^{j(theta_b + x)} + B e^{-j(theta_b + x)}, A = sqrt(1+g)/2, B = sqrt(1-g)/2,
+    g = 2 sqrt(e)/(e+1), e = 10^(ER/10); разложение Якоби-Ангера по x = b sin(phi): линия n —
+    J_n(b)[A e^{j theta_b} + B (-1)^n e^{-j theta_b}]. МЦМ1: theta_b = pi/2 (1 + bias1), b = beta1 |H_мцм1(f_i)|;
+    T2: theta_b = pi/4 + pi/2 bias2, x = sum_k b_k sin(phi_k), b_k = beta_m a_k |H_мцм2(f_ck)|, линия
+    m = (m_1..m_K) — prod_k J_{m_k}(b_k) [A e^{j theta_b} + B (-1)^{sum m} e^{-j theta_b}]. Нормировка: амплитуды
+    умножены на sqrt(2), поэтому |sum_a S_a e^{j nu_a t}|^2 = A1 A2 (множители интенсивности `noise_contributions`),
+    а ток ФД равен U |sum S_a e^{j nu_a t}|^2 с U = R P0 L / 4. Фазы тонов нулевые (CW).
+    Усечение: |n| <= n_max, sum |m_k| <= order, линии с |c_n d_p| меньше rel_min от наибольшей отбрасываются.
+    Возвращает dict массивов по линиям: n, m (число линий x K), nfi (n f_i, Гц — отстройка поля после МЦМ1),
+    nu (n f_i + sum m_k f_ck, Гц — отстройка от оптической несущей), amp0 (c_n d_p, комплексная, без АЧХ WDM),
+    S (amp0 H_w(n f_i) H_w(nu) — амплитуда на ФД). Знак частоты в АЧХ не важен (`Response.H` берёт модуль частоты).
+    """
+    from .model import ER_IDEAL
+    from .signals import carrier_weights
+
+    plan, sim, imp, comps = cfg.plan, cfg.sim, cfg.imp, cfg.comps
+    fi, fcs = plan.f_lo_GHz[i] * 1e9, np.array([c.f_GHz for c in plan.carriers]) * 1e9
+    a = carrier_weights(plan.carriers)
+    eps = 10 ** ((ER_IDEAL if imp.er_dB is None else imp.er_dB) / 10)
+    g = 2 * np.sqrt(eps) / (eps + 1)
+    A, B = np.sqrt(1 + g) / 2, np.sqrt(1 - g) / 2
+    b1 = sim.beta1 * float(np.abs(comps.mzm1_rf.H(np.array([fi])))[0])
+    bk = sim.beta_m * a * np.abs(comps.mzm2_rf.H(fcs))
+    th1, th2 = np.pi / 2 * (1 + imp.bias1_of(i)), np.pi / 4 + np.pi / 2 * imp.bias2_err
+    ns = np.arange(-n_max, n_max + 1)
+    cn = np.sqrt(2) * jv(ns, b1) * (A * np.exp(1j * th1) + B * (-1.0) ** ns * np.exp(-1j * th1))
+    ms = _m_vectors(len(bk), order)
+    jm = np.prod([jv(ms[:, k], bk[k]) for k in range(len(bk))], axis=0)
+    dm = np.sqrt(2) * jm * (A * np.exp(1j * th2) + B * (-1.0) ** ms.sum(1) * np.exp(-1j * th2))
+    amp = cn[:, None] * dm[None, :]
+    keep = np.abs(amp) >= rel_min * np.abs(amp).max()
+    ia, im = np.nonzero(keep)
+    n, m, amp0 = ns[ia], ms[im], amp[ia, im]
+    nfi = n * fi
+    nu = nfi + m @ fcs
+    S = amp0 * comps.wdm.H(nfi) * comps.wdm.H(nu)
+    return dict(n=n, m=m, nfi=nfi, nu=nu, amp0=amp0, S=S)
+
+
+def _hash_weights(width):
+    """Веса линейного 64-битного хеша вектора длины `width` (общие для `_line_hash` и `_out_wdm_factor`)."""
+    return np.random.default_rng(12345).integers(1, 2 ** 63, size=width, dtype=np.uint64) | np.uint64(1)
+
+
+def _line_hash(fl):
+    """Линейный 64-битный хеш целочисленного вектора линии (n, m_1..m_K): хеш разности векторов — разность хешей."""
+    v = np.concatenate([fl["n"][:, None], fl["m"]], axis=1).astype(np.uint64)
+    return (v * _hash_weights(v.shape[1])).sum(1)
+
+
+def _rin_wdm_sum(fl, wdm, F):
+    """Sum_D |G(D, F)|^2 — множитель шума RIN с АЧХ WDM (F, Гц; амплитуды `field_lines`).
+
+    Малый шум интенсивности eps(t) даёт шум поля (eps/2) E на лазере; он проходит МЦМ1, MUX, T2 и DEMUX. Шум тока на F:
+    sum_D eps(F - D) G(D, F), D = nu_b - nu_a, f = F - D, q_b(f) = c_b d_b H(n_b f_i + f) H(nu_b + f),
+    G = 1/2 sum_(пары с данной D и одинаковой разностью векторов линий) [S_a* q_b(f) + S_b q_a*(-f)] (второе слагаемое —
+    сопряжённая часть фототока). Пары с одинаковым вектором разности имеют одну фазу и складываются по амплитуде, прочие
+    — по мощности. При идеальной АЧХ сумма равна <(A1 A2)^2> = A1sq A2sq (`noise_contributions`).
+    """
+    nu, nfi, a0, S = fl["nu"], fl["nfi"], fl["amp0"], fl["S"]
+    H = wdm.H
+    f = F - (nu[None, :] - nu[:, None])                         # строка a, столбец b
+    t1 = 0.5 * np.conj(S)[:, None] * a0[None, :] * H(nfi[None, :] + f) * H(F + nu)[:, None]
+    t2 = 0.5 * S[None, :] * np.conj(a0[:, None] * H(nfi[:, None] - f) * H(nu - F)[None, :])
+    key = _line_hash(fl)
+    key = (key[None, :] - key[:, None]).ravel()
+    _, inv = np.unique(key, return_inverse=True)
+    g = (t1 + t2).ravel()
+    gr, gi = np.bincount(inv, g.real), np.bincount(inv, g.imag)
+    return float(np.sum(gr ** 2 + gi ** 2))
+
+
+def _out_wdm_factor(fl, k, sideband):
+    """Множитель АЧХ WDM к амплитуде линии out: |sum S_a* S_b| с WDM / без, по парам с разностью векторов (2, -+e_k)."""
+    key = _line_hash(fl)
+    target = np.zeros(1 + fl["m"].shape[1], np.int64)
+    target[0], target[1 + k] = 2, -1 if sideband == "lower" else 1
+    dkey = (target.astype(np.uint64) * _hash_weights(len(target))).sum()
+    order = np.argsort(key)
+    pos = np.searchsorted(key[order], key + dkey)
+    pos = np.minimum(pos, len(key) - 1)
+    b = order[pos]
+    ok = key[b] == key + dkey
+    a = np.nonzero(ok)[0]
+    b = b[ok]
+    num = np.sum(np.conj(fl["S"][a]) * fl["S"][b])
+    den = np.sum(np.conj(fl["amp0"][a]) * fl["amp0"][b])
+    if len(a) == 0 or abs(den) == 0:
+        raise ValueError(f"_out_wdm_factor: нет пар линий с разностью векторов (2, {'-' if sideband == 'lower' else '+'}e_{k}) "
+                         "или их сумма S_a* S_b равна нулю — множитель WDM к амплитуде линии out не определён")
+    return float(abs(num) / abs(den))
+
+
+def _ase_wdm(fl, wdm, F, fs, n_grid=4096):
+    """(w_ss, f_ss) — множители АЧХ WDM для ASE: w_ss = sum |S_a|^2 1/2 [|H(nu_a + F)|^2 + |H(nu_a - F)|^2] / sum |c_n d_p|^2
+    (сигнал-спонтанное, частоты сворачиваются в полосу модели +-fs/2), f_ss = integral |H(nu)|^2 |H(nu + F)|^2 dnu по
+    сетке модели (вместо f_s; сворачивание — биение на дискретной сетке)."""
+    def fold(x):
+        return (x + fs / 2) % fs - fs / 2
+
+    p = np.abs(fl["S"]) ** 2
+    h2 = lambda x: np.abs(wdm.H(fold(x))) ** 2   # noqa: E731
+    w_ss = float(np.sum(p * 0.5 * (h2(fl["nu"] + F) + h2(fl["nu"] - F))) / np.sum(np.abs(fl["amp0"]) ** 2))
+    nu = np.arange(n_grid) / n_grid * fs - fs / 2
+    f_ss = float(fs * np.mean(h2(nu) * h2(nu + F)))
+    return w_ss, f_ss
+
+
+def _input_bw(plan, sim, imp, k, fs, n_rs=512):
+    """Поправка входного BPF (`noise.input_noise`) к входному C/N несущей k: (w, D), SNR^-1 = w 10^(-C/N_eff/10) + D.
+
+    Фазово-нулевой Баттерворт 4-го порядка (`sosfiltfilt`) даёт амплитудную АЧХ H(f) = 1/(1 + (tan(pi f/fs)/tan(pi c/fs))^8)
+    на отстройке f от середины входной полосы, c — срез. Фильтр действует и на шум, и на сигнал: у крайних несущих
+    край спектра сигнала ослаблен, и это искажение (ISI после согласованного фильтра) приёмник учитывает как ошибку.
+    С RC(v) = |RRC(v)|^2 и R_f(v) = sum_m H(f_k + v + m Rs) RC(v + m Rs) (свёртка по Найквисту; mean R_f = g — усиление
+    сигнала, var R_f — энергия ISI): w = (sum H^2 RC / sum RC)/|g|^2 — доля шума в слоте с нормировкой на усиление,
+    D = mean|R_f - g|^2/|g|^2. Только для импульса rrc; n_rs — число узлов сетки на Rs.
+    """
+    rs = sim.Rs * 1e9
+    span = (max(c.f_GHz for c in plan.carriers) - min(c.f_GHz for c in plan.carriers)) * 1e9
+    cut = imp.input_bw_factor * (1 + sim.alpha_eff) * rs / 2 + span / 2
+    fk = (plan.carriers[k].f_GHz - plan.f_mid()) * 1e9
+    nu = (np.arange(3 * n_rs) - 3 * n_rs // 2) * (rs / n_rs)
+    al = max(sim.alpha, 1e-9)                              # alpha = 0 — прямоугольный RC
+    x = np.abs(nu) / rs
+    rc = np.where(x <= (1 - al) / 2, 1.0, np.where(x <= (1 + al) / 2, 0.5 * (1 + np.cos(np.pi / al * (x - (1 - al) / 2))), 0.0))
+    H = 1 / (1 + (np.tan(np.pi * (fk + nu) / fs) / np.tan(np.pi * cut / fs)) ** 8)
+    rf = (H * rc).reshape(3, n_rs).sum(0)
+    g = rf.mean()
+    return float(np.sum(H ** 2 * rc) / np.sum(rc) / abs(g) ** 2), float(np.mean(np.abs(rf - g) ** 2) / abs(g) ** 2)
+
+
 def _mzm_kappa(er_dB):
     """Множитель гармоник интенсивности МЦМ при конечном ER: |T|^2 = 1/2 [1 - kappa cos(...)], kappa = (e-1)/(e+1)."""
     if er_dB is None:
@@ -309,7 +474,7 @@ def _lo_pn_noise(table, lines, f_out, rs, f_cut, block=None, h1=None, f_i=None):
     return pw
 
 
-def noise_contributions(cfg, i):
+def noise_contributions(cfg, i, wdm=False, input_bw=False):
     """Вклад каждого источника шума в SNR ветки i (дБ) по замкнутым формулам; имена — как у `budget.noise_budget`.
 
     SNR = (A^2/2)/(N1 Rs): A — амплитуда полезной линии (`lines_multitone['out']`, с учётом полос, ER
@@ -334,6 +499,17 @@ def noise_contributions(cfg, i):
     шумовых формулах нет): значение None; остаётся только 'input C/N + NF'.
     Среднее <I> и <I^2> — по независимым фазам гетеродина и тонов (многотоновое приближение). Входной
     шум считается без учёта нелинейности МЦМ2 для шума; выходного BPF в формулах нет (как в бюджете).
+    wdm=True — АЧХ WDM в формулах RIN и ASE по линиям оптического поля (`field_lines`): шум RIN —
+    N1 = 10^(RIN/10) U^2 sum_D |G(D, F)|^2 (`_rin_wdm_sum`); ASE — сигнал-спонтанное с весом
+    sum_a |S_a|^2 1/2 [|H(nu_a + F)|^2 + |H(nu_a - F)|^2] / sum_a |S_a|^2 и спонтанное-спонтанное с
+    интегралом |H(nu)|^2 |H(nu + F)|^2 вместо f_s (`_ase_wdm`); амплитуда линии out у RIN, ASE и усилителя умножается
+    на отношение |sum S_a* S_b| с АЧХ WDM и без неё по парам линий поля (`_out_wdm_factor`; нет подходящих пар —
+    ValueError); у ФД и фазового шума — нет (у ФД среднее I_dc остаётся без АЧХ WDM, и множитель ухудшает согласие с
+    эталоном: F4 +0,06 -> -0,40 дБ; у фазового шума его шум WDM тоже ослабляет, формулы нет). Только при bias2_err = 0.
+    wdm=False — прежние числа.
+    input_bw=True — поправка входного BPF к 'input C/N + NF' (`_input_bw`): фильтр ослабляет край спектра крайней несущей, и
+    искажение сигнала (ISI) становится ошибкой; SNR^-1 = w 10^(-C/N_eff/10) + D. Только для импульса rrc. input_bw=False
+    — прежние числа.
     """
     from dataclasses import replace
 
@@ -381,8 +557,12 @@ def noise_contributions(cfg, i):
         ks = 1.0 if imp.rx_power_dBm is None else 1e-3 * 10 ** (imp.rx_power_dBm / 10) / pm
         return sim.R * P0 * lg * ks / 4, ks * pm, ks
 
-    def snr(N1, U, post_pd=False):
-        A = U * amp_out * (h_pd if post_pd else 1.0)
+    fl = field_lines(cfg, i) if wdm and imp.bias2_err == 0 else None
+    # АЧХ WDM в амплитуде линии out (RIN, ASE, усилитель); у ФД (I_dc без WDM) и фазового шума не применяется
+    w_out = _out_wdm_factor(fl, k, side) if fl is not None else 1.0
+
+    def snr(N1, U, post_pd=False, wdm_amp=True):
+        A = U * amp_out * (w_out if wdm_amp else 1.0) * (h_pd if post_pd else 1.0)
         return float(10 * np.log10(A ** 2 / 2 / (N1 * rs)))
 
     U, Pm, ks = ctx(imp.edfa)
@@ -390,20 +570,27 @@ def noise_contributions(cfg, i):
     nf = nf_cascade(imp.nf_lna_dB, imp.g_lna_dB, imp.nf_driver_dB)
     rin = imp.rin_dBHz if imp.rin_dBHz is not None else -150.0
     amp_nf = imp.amp_nf_dB if imp.amp_nf_dB is not None else 3.0
-    out = {"input C/N + NF": float(cn_in - nf + 20 * np.log10(a[k] / a.max()))}
+    cn_k = cn_in - nf + 20 * np.log10(a[k] / a.max())
+    if input_bw and sim.pulse == "rrc":
+        w_bw, d_bw = _input_bw(plan, sim, imp, k, resolve_sps(plan, sim) * rs)
+        cn_k = -10 * np.log10(w_bw * 10 ** (-cn_k / 10) + d_bw)
+    out = {"input C/N + NF": float(cn_k)}
     if imp.bias2_err != 0:                                 # формул с cos 2d2 нет: строки, зависящие от амплитуды линии, — None
         out.update({n: None for n in ("RIN + linewidth", "PD shot + thermal", "amplifier after PD", "EDFA ASE",
                                       "LO phase noise (synth)", "LO phase noise (DVB-S2, ref.)",
                                       "drivers (OIP3, HD2)", "bias drift (1 draw)")})
         return out
-    out["RIN + linewidth"] = snr(10 ** (rin / 10) * U ** 2 * A1sq * A2sq, U)
+    f_out_Hz = f_out * 1e9
+    rin_mult = A1sq * A2sq if not wdm else _rin_wdm_sum(fl, comps.wdm, f_out_Hz)
+    out["RIN + linewidth"] = snr(10 ** (rin / 10) * U ** 2 * rin_mult, U)
     I_dc = sim.R * Pm
-    out["PD shot + thermal"] = snr(2 * Q * (I_dc + 5e-9) + 4 * K_B * T / sim.RL, U)
+    out["PD shot + thermal"] = snr(2 * Q * (I_dc + 5e-9) + 4 * K_B * T / sim.RL, U, wdm_amp=False)
     out["amplifier after PD"] = snr((10 ** (amp_nf / 10) - 1) * 4 * K_B * T / sim.RL, U, post_pd=True)
     Ue, Pme, kse = ctx(True)
     n_a = n_ase(imp.edfa_G_dB, imp.edfa_NF_dB, imp.edfa_lambda_nm) * loss[3]
     fs = resolve_sps(plan, sim) * rs
-    out["EDFA ASE"] = snr(4 * sim.R ** 2 * (Pme * kse * n_a + n_a ** 2 * fs * kse ** 2), Ue)
+    w_ss, f_ss = (1.0, fs) if not wdm else _ase_wdm(fl, comps.wdm, f_out_Hz, fs)
+    out["EDFA ASE"] = snr(4 * sim.R ** 2 * (Pme * kse * n_a * w_ss + n_a ** 2 * f_ss * kse ** 2), Ue)
     f_cut = rs / sim.n_sym
     prods = multitone_products(b1, bk, fcs, e1)
     lo_lines = []
@@ -419,3 +606,32 @@ def noise_contributions(cfg, i):
     out["drivers (OIP3, HD2)"] = None
     out["bias drift (1 draw)"] = None
     return out
+
+
+def noise_approx(cfg, i, wdm=False, input_bw=False):
+    """Имена источников, формула которых для ветки i — приближение (кортеж, порядок как у `noise_contributions`).
+
+    Параметры wdm и input_bw — те же, что у `noise_contributions`. Правила:
+      - 'RIN + linewidth', 'EDFA ASE': поправка WDM не включена или не принята (`WDM_ACCEPTED`) и ослабление WDM
+        -20 lg|H_w(f)| больше WDM_APPROX_dB на частоте f_out или на 2 f_i ветки;
+      - 'input C/N + NF': beta_m > INPUT_BETA_MAX (компрессия МЦМ2 в формуле не учтена) или крайняя несущая (по частоте) при
+        K >= INPUT_EDGE_K, если поправка входного BPF не включена, не принята или неприменима (импульс не rrc);
+      - остальные источники не помечаются.
+    """
+    plan, sim, comps = cfg.plan, cfg.sim, cfg.comps
+    f_out, fi = plan.line_info(i)[0], plan.f_lo_GHz[i]
+    att = max(-20 * np.log10(max(float(np.abs(comps.wdm.H(np.array([f * 1e9])))[0]), 1e-12)) for f in (f_out, 2 * fi))
+    out = []
+    if input_bw and INPUT_BW_ACCEPTED and sim.pulse == "rrc":
+        edge = False
+    else:
+        k = plan.routes[i].carrier
+        fcs = [c.f_GHz for c in plan.carriers]
+        edge = plan.K >= INPUT_EDGE_K and fcs[k] in (min(fcs), max(fcs))
+    if sim.beta_m > INPUT_BETA_MAX or edge:
+        out.append("input C/N + NF")
+    for name in ("RIN + linewidth", "EDFA ASE"):
+        if att > WDM_APPROX_dB and not (wdm and WDM_ACCEPTED[name]):
+            out.append(name)
+    order = ("input C/N + NF", "RIN + linewidth", "EDFA ASE")
+    return tuple(n for n in order if n in out)

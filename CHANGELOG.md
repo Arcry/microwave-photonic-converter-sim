@@ -18,6 +18,13 @@ All notable changes to this project are documented in this file. The format foll
   analytic and noise labels), HDF5 and Parquet shards with atomic writes and resumable runs. Specifications:
   `configs/dataset_smoke.toml`, `dataset_pilot.toml`, `dataset_v1.toml`.
 - Optional extra `dataset` (`h5py`, `pyarrow`, `pandas`).
+- `budget.noise_budget`: per-row field `delta_inv_wave` (power of the difference between the receiver symbols of a source
+  run and of the floor run, normalised by the reference power) and the parameter `sources` (compute only the named
+  sources; `None` keeps the previous rows and their order).
+- `analytic.field_lines` (optical field lines at the photodiode for a branch), the parameters `wdm` and `input_bw` of
+  `analytic.noise_contributions` (WDM response in the RIN and ASE formulas; input band-pass filter correction of the input
+  C/N) and `analytic.noise_approx` (sources whose closed-form formula is an approximation for a branch). Defaults keep the
+  previous numbers.
 
 ### Changed
 
