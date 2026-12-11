@@ -287,14 +287,36 @@ def _synthetic_labels(n_control, approx):
     return pd.DataFrame(rows, columns=cols)
 
 
-@pytest.mark.parametrize("n_control, approx", [(0, ""), (3, ",".join(slug(n) for n in NC_NAMES))])
+@pytest.mark.parametrize("n_control, approx", [(0, "")])
 def test_report_labels_no_data(n_control, approx, capsys):
-    """Нет контрольных строк или все исключены по nc_approx: отчёт не падает, «нет данных», итог не «выполнено»."""
+    """Нет контрольных строк: отчёт не падает, «нет данных», итог не «выполнено»."""
     cli._report_labels(_synthetic_labels(n_control, approx))
     out = capsys.readouterr().out
     assert out.count("нет данных") >= len(NC_NAMES)
     last = [ln for ln in out.splitlines() if "согласие формул и разностных меток" in ln][0]
     assert "нет данных" in last and "выполнено" not in last.replace("не выполнено", "")
+
+
+def test_report_labels_all_approx(capsys):
+    """Все контрольные строки исключены по nc_approx: ошибка печатается вне вердикта, итог — «нет данных» и список приближений."""
+    cli._report_labels(_synthetic_labels(3, ",".join(slug(n) for n in NC_NAMES)))
+    out = capsys.readouterr().out
+    assert out.count("приближение, вне вердикта") == len(NC_NAMES)
+    last = [ln for ln in out.splitlines() if "согласие формул и разностных меток" in ln][0]
+    assert "нет данных" in last and "вне вердикта (приближение)" in last
+    assert "выполнено" not in last.replace("не выполнено", "")
+
+
+def test_report_labels_lo_approx(capsys):
+    """Все контрольные строки помечены приближением только по ФШ гетеродина: он вне вердикта, остальные оценены."""
+    lo = "LO phase noise (synth)"
+    cli._report_labels(_synthetic_labels(3, slug(lo)))
+    out = capsys.readouterr().out
+    last = [ln for ln in out.splitlines() if "согласие формул и разностных меток" in ln][0]
+    assert last.endswith("выполнено; вне вердикта (приближение): " + lo)
+    lines = out.splitlines()
+    k = next(i for i, ln in enumerate(lines) if ln.startswith(f"  {lo}:"))
+    assert "приближение, вне вердикта" in lines[k + 1] and "доля |d| ≤ 1 дБ 100 %" in lines[k + 1]
 
 
 def test_report_labels_ok(capsys):
