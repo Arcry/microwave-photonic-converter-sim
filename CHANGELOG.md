@@ -17,6 +17,13 @@ All notable changes to this project are documented in this file. The format foll
   deterministic scenario expansion from a TOML specification, per-scenario records (waveforms, spectra, symbols,
   analytic and noise labels), HDF5 and Parquet shards with atomic writes and resumable runs. Specifications:
   `configs/dataset_smoke.toml`, `dataset_pilot.toml`, `dataset_v1.toml`.
+- Dataset labels: the C/I label is computed by `interference.ci_runs` (random noise off) for every scenario, with the
+  `ci_dB`, `ci_aci_dB`, `ci_imd_dB`, `ci_lo_dB` columns and a `ci_note` column giving the reason for a NaN (`k1`, `c0`,
+  `p0`, `aci_floor`, `split`); the envelope columns `env_ci_*` use the MZM2 response and are not capped at 100 dB. Control
+  scenarios get `ctl_cni_dB` (C/(I+N)), `nb_<source>` from the receiver-sample difference power (`delta_inv_wave`) and
+  `nb_evm_<source>` from the EVM difference; `nc_approx` lists the sources whose formula is an approximation.
+  The `report` command checks the formulas against the difference labels per source and per family. The `[estimate]`
+  block gets an optional `peak_base_GB` key.
 - Optional extra `dataset` (`h5py`, `pyarrow`, `pandas`).
 - `budget.noise_budget`: per-row field `delta_inv_wave` (power of the difference between the receiver symbols of a source
   run and of the floor run, normalised by the reference power) and the parameter `sources` (compute only the named

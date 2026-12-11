@@ -7,8 +7,13 @@ import warnings
 from collections import Counter
 from pathlib import Path
 
-from .record import NB_NAMES, NC_NAMES, build_config, estimate, slug
+from .record import NC_NAMES, build_config, estimate, slug
 from .spec import SOURCES, load_spec, scenarios as expand, spec_hash
+
+
+NC_TOL_dB = 1.0        # |формула − эталон| не больше этого у NC_SHARE_MIN % контрольных строк источника
+NC_SHARE_MIN = 95      # доля строк (%), укладывающихся в NC_TOL_dB
+NC_MEDIAN_dB = 0.5     # |медиана (формула − эталон)| по паре «источник × семейство» не больше этого
 
 
 def _shares(counter, total):
@@ -79,6 +84,87 @@ def _measured_estimate(df, spec):
           f"пик памяти сценария по формуле спецификации {peak:.1f} ГБ (память в прогоне не измерялась)")
 
 
+def _stat_line(v):
+    """n, медиана, p5, p95 списка значений (строка отчёта)."""
+    v = [x for x in v if x == x]
+    if not v:
+        return "нет данных"
+    return f"n = {len(v)}, медиана {_pct(v, 50):.2f}, p5 {_pct(v, 5):.2f}, p95 {_pct(v, 95):.2f}"
+
+
+def _report_labels(df):
+    """Проверка согласия формул и разностных меток: C/I (огибающая и прогоны) и вклады шумов (формулы и бюджет)."""
+    import numpy as np
+
+    print("\nC/I: разность огибающей модели и прогонов env_ci_dB − ci_dB, дБ (строки с меткой ci_dB):")
+    if not {"ci_dB", "env_ci_dB", "ci_note"} <= set(df.columns):
+        print("  нет данных")
+    else:
+        m = df[df.ci_dB.notna()]
+        print(f"  всего: {_stat_line((m.env_ci_dB - m.ci_dB).tolist())}")
+        for fam, g in m.groupby("family"):
+            print(f"  семейство {fam}: {_stat_line((g.env_ci_dB - g.ci_dB).tolist())}")
+        for b, g in m.groupby("beta_m"):
+            print(f"  β_m {b:g}: {_stat_line((g.env_ci_dB - g.ci_dB).tolist())}")
+        note = Counter(df.ci_note.map(lambda x: x or "метка есть"))
+        print("  доли ci_note (% строк):", _shares(note, len(df)))
+        if "ctl_cni_dB" in df.columns:
+            c = df[df.control & df.ci_dB.notna() & df.ctl_cni_dB.notna()]
+            print(f"  у контрольных ci_dB − ctl_cni_dB: {_stat_line((c.ci_dB - c.ctl_cni_dB).tolist())}")
+    print("\nвклады шумов: формула − эталон (nb_), дБ, контрольные строки; строки с источником в nc_approx исключены:")
+    need = {"nc_approx"} | {f"nb_{slug(n)}" for n in NC_NAMES}
+    if not need <= set(df.columns):
+        print("  нет данных")
+        return
+    c = df[df.control]
+    bad, empty = [], []
+    for n in NC_NAMES:
+        sl = slug(n)
+        if c.empty:
+            print(f"  {n}: контрольных строк нет\n    нет данных")
+            empty.append(n)
+            continue
+        keep = ~c.nc_approx.map(lambda x: sl in x.split(","))
+        g = c[keep]
+        d = (g[f"nc_{sl}"] - g[f"nb_{sl}"]).dropna()
+        out = len(c) - int(keep.sum())
+        print(f"  {n}: n = {len(d)}, исключено приближением {out} ({100 * out / max(len(c), 1):.0f} %)")
+        if d.empty:
+            print("    нет данных")
+            empty.append(n)
+            continue
+        ad = d.abs().tolist()
+        share = 100 * np.mean([v <= NC_TOL_dB for v in ad])
+        ok = share >= NC_SHARE_MIN
+        ev = f"nb_evm_{sl}"
+        ref = ""
+        if ev in g.columns:
+            de = (g[f"nc_{sl}"] - g[ev]).abs().dropna()
+            ref = f"; по прежнему эталону (EVM) {100 * np.mean(de <= NC_TOL_dB):.0f} % (n = {len(de)})" if len(de) else ""
+        print(f"    |d|: p50 {_pct(ad, 50):.2f}, p95 {_pct(ad, 95):.2f}; доля |d| ≤ {NC_TOL_dB:g} дБ {share:.0f} % "
+              f"(норма ≥ {NC_SHARE_MIN} %): {'норма' if ok else 'не норма'}{ref}")
+        if not ok:
+            bad.append(f"{n} (по источнику)")
+        for fam, gf in g.loc[d.index].groupby("family"):
+            dm = float((gf[f"nc_{sl}"] - gf[f"nb_{sl}"]).median())
+            fok = abs(dm) <= NC_MEDIAN_dB
+            print(f"    семейство {fam}: n = {len(gf)}, медиана d {dm:+.2f} дБ (норма |медиана| ≤ {NC_MEDIAN_dB:g}): "
+                  f"{'норма' if fok else 'не норма'}")
+            if not fok:
+                bad.append(f"{n} × {fam}")
+    if empty:
+        verdict = "нет данных по источникам: " + "; ".join(empty) + ("; не выполнено: " + "; ".join(bad) if bad else "")
+    else:
+        verdict = "выполнено" if not bad else "не выполнено: " + "; ".join(bad)
+    print("  согласие формул и разностных меток: " + verdict)
+    dcol = f"nb_{slug('drivers (OIP3, HD2)')}"
+    if dcol in c.columns and c[dcol].notna().any():
+        print(f"  drivers (OIP3, HD2), вклад относительно пола без вердикта: n = {int(c[dcol].notna().sum())}, "
+              f"медиана {c[dcol].median():.2f} дБ")
+    else:
+        print("  drivers (OIP3, HD2): нет данных")
+
+
 def cmd_report(a):
     """Сводка по записанному набору: время, объём, расхождение меток, различимость источников, оценка полной генерации."""
     import numpy as np
@@ -100,16 +186,7 @@ def cmd_report(a):
     print(f"  всего ядро-часов: {sc.t_cpu_sec.sum() / 3600:.2f}")
     if a.spec:
         _measured_estimate(df, load_spec(a.spec))
-    c = df[df.control]
-    print("\nрасхождение аналитических и разностных меток, дБ (|разность|; контрольные строки):")
-    pairs = [("C/IMD (огибающая / ci_runs)", "env_ci_imd_dB", "ctl_ci_imd_dB")]
-    pairs += [(f"вклад в SNR: {n}", f"nc_{slug(n)}", f"nb_{slug(n)}") for n in NC_NAMES if n in NB_NAMES]
-    for name, ca, cb in pairs:
-        d = (c[ca] - c[cb]).abs().dropna().tolist()
-        if d:
-            print(f"  {name}: p50 {_pct(d, 50):.2f}, p95 {_pct(d, 95):.2f}, доля ≤ 0,5 дБ {100 * np.mean([v <= 0.5 for v in d]):.0f} % (n = {len(d)})")
-        else:
-            print(f"  {name}: нет данных")
+    _report_labels(df)
     print("\nразличимость источников: изменение наблюдаемого на краю диапазона относительно номинала, дБ (худшая ветка):")
     z = df[df.layer == "distinct"]
     if z.empty:

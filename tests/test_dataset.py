@@ -13,15 +13,28 @@ import pytest
 import conftest
 from mwp_converter.analytic import envelope_model
 from mwp_converter.dataset import cli, record
-from mwp_converter.dataset.record import LINE_NAMES, NB_NAMES, NC_NAMES, build_config, line_col, make_record, slug
+from mwp_converter.dataset.record import (LINE_NAMES, NB_NAMES, NC_NAMES, build_config, ci_labels, line_col,
+                                          make_record, slug)
+from mwp_converter.interference import ci_runs, static_imp
 from mwp_converter.dataset.spec import build_plan, load_spec, scenarios
 from mwp_converter.dataset.writer import _run, generate, shard_paths
 
 CFG = conftest.ROOT / "configs"
-# допуски: ×3 от измеренной максимальной |nc − nb| на контрольных строках smoke, дБ (docs/model_ru.md). Запись smoke —
-# 128 символов при полу EVM 8-17 %, поэтому разности большие; тест ловит только грубые ошибки (знак, единицы, сдвиг профиля)
-TOL_NBNC = {"input C/N + NF": 2.6, "RIN + linewidth": 13.7, "PD shot + thermal": 23.7, "amplifier after PD": 21.3,
-            "EDFA ASE": 7.5, "LO phase noise (synth)": 9.5}
+# допуски: ×2,5 от измеренной максимальной |nc − nb| на контрольных строках smoke (nb — по мощности разности отсчётов
+# приёмника), дБ: 0,90; 1,06; 1,04; 0,92; 1,03; 2,14 (docs/model_ru.md). Запись smoke — 128 символов, поэтому разности
+# заметные; тест ловит грубые ошибки (знак, единицы, сдвиг профиля)
+TOL_NBNC = {"input C/N + NF": 2.3, "RIN + linewidth": 2.7, "PD shot + thermal": 2.6, "amplifier after PD": 2.3,
+            "EDFA ASE": 2.6, "LO phase noise (synth)": 5.3}
+
+# ветка с замеренными P0…P3, ACI: (K, β_m, P0, P1, P2, P3, ACI, ожидаемая ci_note,
+# ожидаемые ci_dB / ci_aci_dB / ci_imd_dB, None — NaN)
+CI_CASES = [
+    (4, 1.1, 2.195e-23, 3.839e-15, 1.477e-17, 6.894e-22, 6.674e-20, "", (24.1, 47.6, 24.2)),
+    (4, 1.1, 1.652e-15, 6.461e-15, 1.493e-15, 1.650e-15, 0.0, "p0", (None, None, None)),
+    (3, 0.1, 4.846e-23, 3.988e-17, 8.932e-23, 5.673e-23, 3.309e-23, "p0", (None, None, None)),
+    (2, 0.3317, 1.684e-23, 1.060e-16, 1.142e-21, 2.138e-23, 1.999e-22, "aci_floor", (49.7, None, None)),
+    (2, 0.3317, 4.050e-24, 5.437e-16, 6.962e-21, 2.238e-22, 9.669e-21, "split", (48.9, None, None)),
+]
 
 
 @pytest.fixture(scope="module")
@@ -106,6 +119,9 @@ def test_record_fields(smoke_dir, smoke):
         assert f"nc_{slug(nm)}" in df.columns
     for nm in NB_NAMES:
         assert f"nb_{slug(nm)}" in df.columns
+        assert nm == "distortion floor" or f"nb_evm_{slug(nm)}" in df.columns
+    for col in ("ci_dB", "ci_aci_dB", "ci_imd_dB", "ci_lo_dB", "ci_note", "nc_approx", "ctl_cni_dB", "env_ci_aci_dB"):
+        assert col in df.columns, col
     for nm in LINE_NAMES:
         assert line_col(nm) in df.columns, nm
     assert len({line_col(nm) for nm in LINE_NAMES}) == len(LINE_NAMES)
@@ -128,8 +144,8 @@ def test_record_fields(smoke_dir, smoke):
         assert json.loads(f[s0["scenario_id"]].attrs["scenario_json"]) == s0
     # контрольные сценарии: разностные метки заполнены, остальные — NaN
     ctl = df[df.control]
-    assert len(ctl) and ctl.ctl_ci_imd_dB.notna().all() and ctl.nb_distortion_floor.notna().all()
-    assert df[~df.control].ctl_ci_imd_dB.isna().all()
+    assert len(ctl) and ctl.ctl_cni_dB.notna().all() and ctl.nb_distortion_floor.notna().all()
+    assert df[~df.control].ctl_cni_dB.isna().all()
     # bias2_err: при |bias2_err| <= 1 % формулы шума считаются при bias2_err = 0 (признак в метке), при большем — NaN
     small = df[(df.bias2_err.abs() <= 0.01) & (df.bias2_err != 0)]
     assert len(small) and small.nc_bias2_zeroed.all() and small.nc_rin_linewidth.notna().all()
@@ -192,15 +208,47 @@ def test_nb_nc_comparable(smoke_dir):
 
     df = pd.concat([_read_shard(smoke_dir, n)[0] for n in range(3)])
     c = df[df.control]
-    names = [n for n in NC_NAMES if n in NB_NAMES and n not in ("LO phase noise (DVB-S2, ref.)", "drivers (OIP3, HD2)",
-                                                               "bias drift (1 draw)")]   # у последних трёх замкнутой формулы нет
     worst = {}
-    for n in names:
+    for n in NC_NAMES:
         d = (c[f"nc_{slug(n)}"] - c[f"nb_{slug(n)}"]).abs().dropna()
         assert len(d) > 0, n
         worst[n] = float(d.max())
     for n, v in worst.items():
         assert v < TOL_NBNC[n], (n, v)
+
+
+@pytest.mark.parametrize("case", CI_CASES)
+def test_ci_labels_rules(case):
+    """Правила NaN и `ci_note` на замеренных ветках (чистая функция, симулятор не нужен)."""
+    K, beta_m, P0, P1, P2, P3, aci, note, want = case
+    r = ci_labels(dict(P0=P0, P1=P1, P2=P2, P3=P3, ACI=aci, ci_lo_dB=80.0), K, beta_m)
+    assert r["ci_note"] == note and r["ci_lo_dB"] == 80.0
+    for key, w in zip(("ci_dB", "ci_aci_dB", "ci_imd_dB"), want):
+        assert np.isnan(r[key]) if w is None else abs(r[key] - w) < 0.06, (key, r[key], w)
+
+
+def test_ci_labels_k1_and_c0():
+    r = dict(P0=1e-23, P1=1e-15, P2=1e-17, P3=1e-21, ACI=1e-19, ci_lo_dB=80.0)
+    k1 = ci_labels(r, 1, 0.33)
+    assert k1["ci_note"] == "k1" and np.isnan([k1["ci_dB"], k1["ci_aci_dB"], k1["ci_imd_dB"]]).all()
+    c0 = ci_labels(dict(r, P1=1e-17), 4, 0.33)
+    assert c0["ci_note"] == "c0" and np.isnan(c0["ci_dB"])
+
+
+def test_ci_label_matches_ci_runs_and_nan_has_reason(smoke_dir, smoke):
+    """`ci_dB` записи — результат `ci_runs(static_imp)` в пределах правил NaN; без метки всегда есть причина."""
+    import pandas as pd
+
+    df = pd.concat([_read_shard(smoke_dir, n)[0] for n in range(3)])
+    assert (df.ci_dB.notna() | (df.ci_note != "")).all()
+    assert (df.ci_note.isin(["k1", "c0", "p0"]) <= df.ci_dB.isna()).all()      # при k1, c0, p0 метки C/I нет
+    row = df[df.ci_dB.notna()].iloc[0]
+    sc = next(s for s in scenarios(smoke) if s["scenario_id"] == row.scenario_id)
+    cfg = build_config(sc)
+    r = ci_runs(cfg, int(row.branch), imp=static_imp(cfg.imp), split=True)
+    want = ci_labels(r, cfg.plan.K, cfg.sim.beta_m)
+    assert want["ci_note"] == row.ci_note and abs(want["ci_dB"] - row.ci_dB) < 1e-9
+    assert abs(r["ci_dB"] - row.ci_dB) < 1e-6 or r["ci_dB"] >= 99.9           # потолок 100 дБ у `ci_runs`
 
 
 def test_explicit_scenarios_file(smoke, tmp_path):
@@ -222,6 +270,38 @@ def test_cli_list_and_report(smoke_dir, capsys):
     cli.main(["report", "--out", str(smoke_dir), "--spec", str(CFG / "dataset_smoke.toml")])
     out = capsys.readouterr().out
     assert "процессорное время на сценарий" in out and "оценка полной генерации по замеру" in out and "различимость источников" in out and "laser_power" in out
+
+
+def _synthetic_labels(n_control, approx):
+    """Синтетическая таблица для `_report_labels` без симулятора: n_control контрольных строк, nc_approx = approx."""
+    import pandas as pd
+
+    rows = []
+    for i in range(n_control):
+        r = {"control": True, "family": "S1", "nc_approx": approx}
+        for n in NC_NAMES:
+            r[f"nc_{slug(n)}"] = 10.0
+            r[f"nb_{slug(n)}"] = 10.0
+        rows.append(r)
+    cols = ["control", "family", "nc_approx"] + [f"{k}_{slug(n)}" for k in ("nc", "nb") for n in NC_NAMES]
+    return pd.DataFrame(rows, columns=cols)
+
+
+@pytest.mark.parametrize("n_control, approx", [(0, ""), (3, ",".join(slug(n) for n in NC_NAMES))])
+def test_report_labels_no_data(n_control, approx, capsys):
+    """Нет контрольных строк или все исключены по nc_approx: отчёт не падает, «нет данных», итог не «выполнено»."""
+    cli._report_labels(_synthetic_labels(n_control, approx))
+    out = capsys.readouterr().out
+    assert out.count("нет данных") >= len(NC_NAMES)
+    last = [ln for ln in out.splitlines() if "согласие формул и разностных меток" in ln][0]
+    assert "нет данных" in last and "выполнено" not in last.replace("не выполнено", "")
+
+
+def test_report_labels_ok(capsys):
+    """Контроль: при данных по всем источникам и нулевых разностях итог — «выполнено»."""
+    cli._report_labels(_synthetic_labels(3, ""))
+    last = [ln for ln in capsys.readouterr().out.splitlines() if "согласие формул и разностных меток" in ln][0]
+    assert last.endswith("выполнено") and "нет данных" not in last
 
 
 def _ideal(cfg):

@@ -126,10 +126,11 @@ bpf_detune_frac_max = 0.5                # расстройка центра BPF
 lo_offset_dB = 15.0
 oip3_dBm = 22.0
 
-[estimate]
-core_s_per_Msample = 7.9
-peak_B_per_sample = 750
-control_factor = 15
+[estimate]                               # оценка, не подтверждённая замером (см. dataset_pilot.toml)
+peak_base_GB = 1.3
+peak_B_per_sample = 90
+core_s_per_Msample = 5.1
+control_factor = 4.5
 mem_limit_GB = 24
 
 [distinguish]

@@ -10,10 +10,10 @@ import numpy as np
 from scipy import signal
 
 from .. import __version__
-from ..analytic import ci_envelope, lines_multitone, noise_contributions
+from ..analytic import ci_envelope, lines_multitone, noise_approx, noise_contributions
 from ..bpf import apply_bpf
 from ..budget import noise_budget
-from ..interference import ci_runs
+from ..interference import ci_runs, static_imp
 from ..model import run_all
 from ..noise import LO_PRESETS
 from ..params import Components, Config, Impairments, SimParams, resolve_sps
@@ -28,13 +28,17 @@ N_BAND = 1024                  # бинов psd_band
 WIDE_NPERSEG_MAX = 2 ** 16     # сегмент Welch для psd_wide (не больше)
 TRIM = 32                      # символов, отбрасываемых приёмником с каждого края
 NC_NAMES = ("input C/N + NF", "RIN + linewidth", "PD shot + thermal", "amplifier after PD", "EDFA ASE",
-            "LO phase noise (synth)", "LO phase noise (DVB-S2, ref.)", "drivers (OIP3, HD2)", "bias drift (1 draw)")
-NB_NAMES = ("distortion floor", "input C/N + NF", "LO phase noise (synth)", "LO phase noise (DVB-S2, ref.)",
-            "RIN + linewidth", "PD shot + thermal", "amplifier after PD", "EDFA ASE", "drivers (OIP3, HD2)",
-            "bias drift (1 draw)", "all sources", "sum of 1/SNR")
+            "LO phase noise (synth)")        # источники с формулой в `noise_contributions`
+NB_SOURCES = NC_NAMES + ("drivers (OIP3, HD2)",)   # источники, считаемые разностными прогонами (drivers — без формулы)
+NB_NAMES = ("distortion floor", "input C/N + NF", "LO phase noise (synth)", "RIN + linewidth", "PD shot + thermal",
+            "amplifier after PD", "EDFA ASE", "drivers (OIP3, HD2)", "all sources")
 LINE_NAMES = ("DC", "fi", "2fi", "fc", "out", "fi+fc", "fi-fc", "2fi+fc", "2fi-fc")
 NAN = float("nan")
 BIAS2_NC_MAX = 0.01   # |bias2_err| не больше этого (доля Vpi): нужные для шума формулы считаются при bias2_err = 0 (ошибка cos 2d2 < 0,02 дБ)
+CI_P0_FACTOR = 2.0    # помеха P2 (или ACI-прогон P3) меньше этого числа P0 — неотличима от пола слота (линий гетеродина)
+CI_IMD_FLOOR = 0.1    # C/IMD при aci_floor определена, если вклад пола P0·(β_m/β₃)² в ACI не больше этой доли I
+CI_ACI_SPLIT = 0.5    # ACI больше этой доли I — разбиение на ACI и IMD неустойчиво
+CI_BETA3_MIN = 0.05   # β₃ = max(β_m/10, CI_BETA3_MIN), как в `interference.ci_runs` (держать согласованным)
 LO_SYNTH = "LO phase noise (synth)"   # метка с профилем synth_typical со сдвигом lo_offset_dB (справочная строка DVB-S2 без сдвига)
 
 
@@ -124,13 +128,75 @@ def _f(v):
     return NAN if v is None else float(v)
 
 
-def _nb_labels(rows):
-    """Метки бюджета: у «distortion floor» — SNR пола, дБ; у остальных строк — вклад источника −10·lg(Δ(1/SNR)), дБ.
+def _neg_dB(v):
+    """−10·lg(v), дБ; NaN, если v не положительна (или NaN)."""
+    return -10 * math.log10(v) if v > 0 else NAN
 
-    Вклад — относительно пола, как в `noise_contributions` (сопоставим с `nc_*`); NaN, если разность не положительна.
+
+def _nb_labels(rows):
+    """Метки бюджета: (nb, nb_evm). У «distortion floor» (в nb) — SNR пола, дБ; у остальных строк — вклад источника
+    относительно пола: nb = −10·lg(delta_inv_wave) (мощность разности отсчётов приёмника), nb_evm = −10·lg(delta_inv)
+    (разность двух EVM, прежний эталон). Сопоставимо с `nc_*`; NaN, если величина не положительна."""
+    nb, nb_evm = {}, {}
+    for r in rows:
+        if r["name"] == "distortion floor":
+            nb[r["name"]] = r["snr_dB"]
+        else:
+            nb[r["name"]] = _neg_dB(r["delta_inv_wave"])
+            nb_evm[r["name"]] = _neg_dB(r["delta_inv"])
+    return nb, nb_evm
+
+
+def _ratio_dB(c, p):
+    """10·lg(c/p), дБ; NaN, если c или p не положительны."""
+    return 10 * math.log10(c / p) if c > 0 and p > 0 else NAN
+
+
+def ci_labels(r, K, beta_m):
+    """Столбцы C/I по результату `ci_runs(split=True)` (ключи P0, P1, P2, P3, ACI, ci_lo_dB) без потолка 100 дБ.
+
+    C = P1 − P2, I = P2 − P0 (полная помеха), ACI — как в `ci_runs`, IMD = max(I − ACI, 0). Правила по порядку:
+    K = 1 — всё NaN, `k1`; C ≤ 0 — `c0`; P2 < CI_P0_FACTOR·P0 (или I ≤ 0) — помеха неотличима от пола слота, `p0`;
+    P3 < CI_P0_FACTOR·P0 — ACI у пола, `aci_floor` (C/I есть, C/ACI = NaN, C/IMD — только если вклад пола в ACI
+    P0·(β_m/β₃)² ≤ CI_IMD_FLOOR·I); ACI > CI_ACI_SPLIT·I — разбиение неустойчиво, `split` (C/I есть, C/ACI — если
+    ACI ≤ I, C/IMD = NaN); иначе все три и пустая `ci_note`. β₃ = max(β_m/10, CI_BETA3_MIN).
+    Возвращает dict: ci_dB, ci_aci_dB, ci_imd_dB, ci_lo_dB, ci_note.
     """
-    return {r["name"]: (r["snr_dB"] if r["name"] == "distortion floor"
-                        else -10 * math.log10(r["delta_inv"]) if r["delta_inv"] > 0 else NAN) for r in rows}
+    out = dict(ci_dB=NAN, ci_aci_dB=NAN, ci_imd_dB=NAN, ci_lo_dB=_f(r.get("ci_lo_dB")), ci_note="")
+    P0, P1, P2, P3, aci = r["P0"], r["P1"], r["P2"], r["P3"], r["ACI"]
+    C, I = P1 - P2, P2 - P0
+    if K == 1:
+        out["ci_note"] = "k1"
+    elif C <= 0:
+        out["ci_note"] = "c0"
+    elif P2 < CI_P0_FACTOR * P0 or I <= 0:
+        out["ci_note"] = "p0"
+    else:
+        imd = max(I - aci, 0.0)
+        out["ci_dB"] = _ratio_dB(C, I)
+        b3 = max(beta_m / 10, CI_BETA3_MIN)
+        if P3 < CI_P0_FACTOR * P0:
+            out["ci_note"] = "aci_floor"
+            if P0 * (beta_m / b3) ** 2 <= CI_IMD_FLOOR * I:
+                out["ci_imd_dB"] = out["ci_dB"]
+        elif aci > CI_ACI_SPLIT * I:
+            out["ci_note"] = "split"
+            if aci <= I:
+                out["ci_aci_dB"] = _ratio_dB(C, aci)
+        else:
+            out["ci_aci_dB"], out["ci_imd_dB"] = _ratio_dB(C, aci), _ratio_dB(C, imd)
+    return out
+
+
+def _env_labels(env, K):
+    """Столбцы огибающей модели без потолка: из P1, P2, ACI, IMD словаря `ci_envelope`; при K = 1 — NaN."""
+    out = dict(env_ci_dB=NAN, env_ci_aci_dB=NAN, env_ci_imd_dB=NAN)
+    if K > 1:
+        C, P2 = env["P1"] - env["P2"], env["P2"]
+        out["env_ci_dB"] = _ratio_dB(C, P2)
+        out["env_ci_aci_dB"] = _ratio_dB(C, env["ACI"])
+        out["env_ci_imd_dB"] = _ratio_dB(C, env["IMD"])
+    return out
 
 
 def make_record(sc):
@@ -166,10 +232,10 @@ def make_record(sc):
         Ib = apply_bpf(I, fs, plan, sim, comps.bpf, i)
         rx, _ = receive_line(Ib, fs, f_out, sb, sim, tx, trim=TRIM, carrier=k)
         m = measure(Ib, fs, f_out, sb, sim, tx, carrier=k)
-        env = ci_envelope(plan, sim, tx, i)
+        env = ci_envelope(plan, sim, tx, i, comps=comps)
         nc_zeroed = abs(imp.bias2_err) <= BIAS2_NC_MAX and imp.bias2_err != 0
         nc_cfg = replace(cfg, imp=replace(imp, bias2_err=0.0)) if nc_zeroed else cfg
-        nc = noise_contributions(nc_cfg, i)
+        nc = noise_contributions(nc_cfg, i, wdm=True, input_bw=True)
         if nc[LO_SYNTH] is not None:             # S_phi линейна по профилю: сдвиг профиля на L дБ меняет SNR на -L дБ
             nc[LO_SYNTH] -= sc["params"]["lo_offset_dB"]
         lines, approx = lines_multitone(sim.beta1, betas, k, fcs, plan.f_lo_GHz[i], plan.routes[i].sideband,
@@ -205,7 +271,7 @@ def make_record(sc):
             nc_bias2_zeroed=bool(nc_zeroed), scenario_json=json.dumps(sc, sort_keys=True),
             dc_A=float(np.mean(I)), evm_pct=_f(m["evm_pct"]), snr_evm_dB=_f(m["snr_evm_dB"]),
             evm_eq_pct=_f(m["evm_eq_pct"]), snr_eq_dB=_f(m["snr_eq_dB"]), ser=_f(m.get("ser")), ber_mc=_f(m["ber_mc"]),
-            env_ci_dB=env["ci_dB"], env_ci_aci_dB=env["ci_aci_dB"], env_ci_imd_dB=env["ci_imd_dB"],
+            **_env_labels(env, K), nc_approx=",".join(slug(n) for n in noise_approx(nc_cfg, i, wdm=True, input_bw=True)),
             lines_approx=bool(approx), sim_version=__version__, spec_hash=sc["spec_hash"])
         for nm in LINE_NAMES:
             row[line_col(nm)] = float(lines[nm][1])
@@ -213,17 +279,18 @@ def make_record(sc):
             row[f"nc_{slug(nm)}"] = _f(nc[nm])
         rows.append(row)
         res.I = None
-    # контрольные сценарии: разностные метки
+    # метка C/I — прогонами у всех сценариев; бюджет шумов и C/(I+N) — только у контрольных
     for i, row in enumerate(rows):
-        ctl = dict(ci_dB=None, ci_aci_dB=None, ci_imd_dB=None, ci_lo_dB=None)
-        nb = {}
+        row.update(ci_labels(ci_runs(cfg, i, imp=static_imp(imp), split=True), K, sim.beta_m))
+        nb, nb_evm, cni = {}, {}, NAN
         if sc["control"]:
-            ctl = ci_runs(cfg, i, split=True)
-            nb = _nb_labels(noise_budget(cfg, i))
-        for key in ("ci_dB", "ci_aci_dB", "ci_imd_dB", "ci_lo_dB"):
-            row[f"ctl_{key}"] = _f(ctl[key])
+            cni = ci_runs(cfg, i, split=False)["ci_dB"]
+            nb, nb_evm = _nb_labels(noise_budget(cfg, i, sources=NB_SOURCES))
+        row["ctl_cni_dB"] = _f(cni)
         for nm in NB_NAMES:
             row[f"nb_{slug(nm)}"] = _f(nb.get(nm))
+            if nm != "distortion floor":
+                row[f"nb_evm_{slug(nm)}"] = _f(nb_evm.get(nm))
     dt, dc = time.time() - t0, time.process_time() - c0
     for row in rows:
         row["t_sec"], row["t_cpu_sec"] = dt, dc
@@ -235,6 +302,7 @@ def estimate(spec, scs):
     """Оценка стоимости списка сценариев: (ядро-часы, пик памяти одного сценария, ГБ) по `[estimate]` спецификации.
 
     Стоимость пропорциональна числу веток × отсчётов; у контрольных сценариев — умножается на `control_factor`.
+    Пик памяти — `peak_base_GB` (необязателен, по умолчанию 0) + отсчёты × `peak_B_per_sample`.
     """
     e = spec["estimate"]
     core_s, peak = 0.0, 0.0
@@ -244,7 +312,7 @@ def estimate(spec, scs):
             cfg = build_config(sc)
             ns = cfg.plan.N * cfg.sim.n_sym * int(cfg.sim.SpS)
             core_s += ns / 1e6 * e["core_s_per_Msample"] * (e["control_factor"] if sc["control"] else 1)
-            peak = max(peak, ns * e["peak_B_per_sample"])
+            peak = max(peak, e.get("peak_base_GB", 0.0) * 1e9 + ns * e["peak_B_per_sample"])
     return core_s / 3600, peak / 1e9
 
 
