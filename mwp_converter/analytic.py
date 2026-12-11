@@ -19,6 +19,7 @@ WDM_ACCEPTED = {"RIN + linewidth": True, "EDFA ASE": True}   # поправка 
 INPUT_BW_ACCEPTED = True  # поправка входного BPF принята
 INPUT_BETA_MAX = 0.7      # входной C/N: при beta_m выше формула не учитывает компрессию МЦМ2 — приближение
 INPUT_EDGE_K = 4          # входной C/N: крайняя несущая при K не меньше этого без поправки BPF — приближение
+LO_PN_APPROX = True       # формула ФШ гетеродина (synth) — приближение на всех ветках (замер в docs/model_ru.md)
 
 # имя линии -> (k_i, k_c): частота |k_i*f_i + k_c*f_c|
 LINE_COEFFS = {
@@ -616,6 +617,7 @@ def noise_approx(cfg, i, wdm=False, input_bw=False):
         -20 lg|H_w(f)| больше WDM_APPROX_dB на частоте f_out или на 2 f_i ветки;
       - 'input C/N + NF': beta_m > INPUT_BETA_MAX (компрессия МЦМ2 в формуле не учтена) или крайняя несущая (по частоте) при
         K >= INPUT_EDGE_K, если поправка входного BPF не включена, не принята или неприменима (импульс не rrc);
+      - 'LO phase noise (synth)': помечается на всех ветках, если LO_PN_APPROX;
       - остальные источники не помечаются.
     """
     plan, sim, comps = cfg.plan, cfg.sim, cfg.comps
@@ -633,5 +635,7 @@ def noise_approx(cfg, i, wdm=False, input_bw=False):
     for name in ("RIN + linewidth", "EDFA ASE"):
         if att > WDM_APPROX_dB and not (wdm and WDM_ACCEPTED[name]):
             out.append(name)
-    order = ("input C/N + NF", "RIN + linewidth", "EDFA ASE")
+    if LO_PN_APPROX:
+        out.append("LO phase noise (synth)")
+    order = ("input C/N + NF", "RIN + linewidth", "EDFA ASE", "LO phase noise (synth)")
     return tuple(n for n in order if n in out)

@@ -22,16 +22,17 @@ All notable changes to this project are documented in this file. The format foll
   `p0`, `aci_floor`, `split`); the envelope columns `env_ci_*` use the MZM2 response and are not capped at 100 dB. Control
   scenarios get `ctl_cni_dB` (C/(I+N)), `nb_<source>` from the receiver-sample difference power (`delta_inv_wave`) and
   `nb_evm_<source>` from the EVM difference; `nc_approx` lists the sources whose formula is an approximation.
-  The `report` command checks the formulas against the difference labels per source and per family. The `[estimate]`
-  block gets an optional `peak_base_GB` key.
+  The `report` command checks the formulas against the difference labels per source and per family; sources whose
+  control rows are all flagged are printed outside the verdict with their measured error. The `[estimate]` block gets an
+  optional `peak_base_GB` key; its coefficients are updated from a measurement.
 - Optional extra `dataset` (`h5py`, `pyarrow`, `pandas`).
 - `budget.noise_budget`: per-row field `delta_inv_wave` (power of the difference between the receiver symbols of a source
   run and of the floor run, normalised by the reference power) and the parameter `sources` (compute only the named
   sources; `None` keeps the previous rows and their order).
 - `analytic.field_lines` (optical field lines at the photodiode for a branch), the parameters `wdm` and `input_bw` of
   `analytic.noise_contributions` (WDM response in the RIN and ASE formulas; input band-pass filter correction of the input
-  C/N) and `analytic.noise_approx` (sources whose closed-form formula is an approximation for a branch). Defaults keep the
-  previous numbers.
+  C/N) and `analytic.noise_approx` (sources whose closed-form formula is an approximation for a branch; LO phase noise (synth)
+  is always flagged as an approximation). Defaults keep the previous numbers.
 
 ### Changed
 

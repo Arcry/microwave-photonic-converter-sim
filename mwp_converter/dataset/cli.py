@@ -117,7 +117,7 @@ def _report_labels(df):
         print("  нет данных")
         return
     c = df[df.control]
-    bad, empty = [], []
+    bad, empty, approx = [], [], []
     for n in NC_NAMES:
         sl = slug(n)
         if c.empty:
@@ -129,6 +129,18 @@ def _report_labels(df):
         d = (g[f"nc_{sl}"] - g[f"nb_{sl}"]).dropna()
         out = len(c) - int(keep.sum())
         print(f"  {n}: n = {len(d)}, исключено приближением {out} ({100 * out / max(len(c), 1):.0f} %)")
+        if not keep.any():                      # все контрольные строки — приближение: ошибка печатается вне вердикта
+            approx.append(n)
+            da = (c[f"nc_{sl}"] - c[f"nb_{sl}"]).dropna()
+            if da.empty:
+                print("    приближение, вне вердикта: нет данных")
+                continue
+            aa = da.abs().tolist()
+            print(f"    приближение, вне вердикта: n = {len(da)}, |d| p50 {_pct(aa, 50):.2f}, p95 {_pct(aa, 95):.2f}; "
+                  f"доля |d| ≤ {NC_TOL_dB:g} дБ {100 * np.mean([v <= NC_TOL_dB for v in aa]):.0f} %")
+            for fam, gf in c.loc[da.index].groupby("family"):
+                print(f"    семейство {fam}: n = {len(gf)}, медиана d {float((gf[f'nc_{sl}'] - gf[f'nb_{sl}']).median()):+.2f} дБ")
+            continue
         if d.empty:
             print("    нет данных")
             empty.append(n)
@@ -152,10 +164,14 @@ def _report_labels(df):
                   f"{'норма' if fok else 'не норма'}")
             if not fok:
                 bad.append(f"{n} × {fam}")
-    if empty:
+    if len(empty) + len(approx) == len(NC_NAMES):
+        verdict = "нет данных"
+    elif empty:
         verdict = "нет данных по источникам: " + "; ".join(empty) + ("; не выполнено: " + "; ".join(bad) if bad else "")
     else:
         verdict = "выполнено" if not bad else "не выполнено: " + "; ".join(bad)
+    if approx:
+        verdict += "; вне вердикта (приближение): " + "; ".join(approx)
     print("  согласие формул и разностных меток: " + verdict)
     dcol = f"nb_{slug('drivers (OIP3, HD2)')}"
     if dcol in c.columns and c[dcol].notna().any():

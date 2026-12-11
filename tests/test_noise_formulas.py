@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from scipy import signal
 
+from mwp_converter import analytic
 from mwp_converter.analytic import field_lines, noise_approx, noise_contributions
 from mwp_converter.budget import noise_budget
 from mwp_converter.dataset.record import build_config
@@ -193,20 +194,24 @@ def test_input_cn_bw_vs_wave_reference(i):
         assert abs(plain[n]) > 1.0                                         # без поправки — выброс
 
 
-def test_noise_approx_rules():
-    """Флаги `noise_approx` на контрольных ветках: F3, F4 — без WDM-поправки помечены RIN и ASE, с ней нет; F1 — нет."""
+def test_noise_approx_rules(monkeypatch):
+    """Флаги `noise_approx` на контрольных ветках: F3, F4 — без WDM-поправки помечены RIN и ASE, с ней нет; F1 — нет.
+    ФШ гетеродина (synth) помечен всегда (последним), пока `LO_PN_APPROX`."""
     def cfg(sid, ideal=False):
         c = build_config(PILOT[sid])
         return replace(c, comps=replace(c.comps, wdm=Response())) if ideal else c
 
-    rin_ase = ("RIN + linewidth", "EDFA ASE")
+    lo = "LO phase noise (synth)"
+    rin_ase = ("RIN + linewidth", "EDFA ASE", lo)
     for sid, i in (("P0001-d0-r2", 0), ("P0015-d0-r2", 9)):
         assert noise_approx(cfg(sid), i) == rin_ase
-        assert noise_approx(cfg(sid), i, wdm=True) == ()
-        assert noise_approx(cfg(sid, ideal=True), i) == ()                  # WDM идеален — не помечаются
-    assert noise_approx(cfg("P0007-d2-r1"), 1) == ()                       # ослабление WDM около 0,2 дБ
+        assert noise_approx(cfg(sid), i, wdm=True) == (lo,)
+        assert noise_approx(cfg(sid, ideal=True), i) == (lo,)                  # WDM идеален — не помечаются
+    assert noise_approx(cfg("P0007-d2-r1"), 1) == (lo,)                     # ослабление WDM около 0,2 дБ
     # входной C/N: β_m = 1,1 — компрессия; крайняя несущая при K = 4 — пока не включена поправка BPF
-    assert noise_approx(cfg("P0013-d4-r0"), 0, wdm=True, input_bw=True) == ("input C/N + NF",)
-    assert noise_approx(cfg("P0003-d2-r1"), 0, wdm=True) == ("input C/N + NF",)
-    assert noise_approx(cfg("P0003-d2-r1"), 0, wdm=True, input_bw=True) == ()
-    assert noise_approx(cfg("P0003-d2-r1"), 1, wdm=True) == ()               # средняя несущая — нет
+    assert noise_approx(cfg("P0013-d4-r0"), 0, wdm=True, input_bw=True) == ("input C/N + NF", lo)
+    assert noise_approx(cfg("P0003-d2-r1"), 0, wdm=True) == ("input C/N + NF", lo)
+    assert noise_approx(cfg("P0003-d2-r1"), 0, wdm=True, input_bw=True) == (lo,)
+    assert noise_approx(cfg("P0003-d2-r1"), 1, wdm=True) == (lo,)               # средняя несущая — нет
+    monkeypatch.setattr(analytic, "LO_PN_APPROX", False)
+    assert noise_approx(cfg("P0007-d2-r1"), 1) == ()                        # флаг ФШ выключен
