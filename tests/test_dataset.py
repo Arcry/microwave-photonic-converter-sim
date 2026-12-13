@@ -381,3 +381,63 @@ def _die_in_worker(_):
 def test_run_broken_worker_raises():
     with pytest.raises(RuntimeError, match="аварийно"):
         list(_run(_die_in_worker, [1, 2], workers=2))
+
+
+def test_machine_memory(monkeypatch):
+    from mwp_converter.dataset import writer
+
+    m = writer.machine_memory_GB()
+    assert m is None or m > 0
+
+    def _bad_sysconf(_):
+        raise ValueError("нет данных")
+
+    def _bad_read(self, *a, **k):
+        raise OSError("нет файла")
+
+    monkeypatch.setattr(writer.os, "sysconf", _bad_sysconf)
+    monkeypatch.setattr(writer.Path, "read_text", _bad_read)
+    assert writer.machine_memory_GB() is None                  # ни один источник не прочитался — не падает
+
+
+def test_mem_limit_source(smoke, monkeypatch):
+    from mwp_converter.dataset import writer
+
+    class _Stop(Exception):
+        pass
+
+    def _stop(*_):
+        raise _Stop
+
+    monkeypatch.setattr(writer, "_run", _stop)                  # расчёт сценариев не нужен: проверяем только лог оценки
+    scs = scenarios(smoke)[:5]
+    log = []
+    with pytest.raises(_Stop):
+        generate(smoke, "unused", workers=1, scenarios=scs, log=log.append)
+    assert any("[estimate] mem_limit_GB" in m and "порог памяти 24 ГБ" in m for m in log)
+    other = json.loads(json.dumps(smoke))
+    del other["estimate"]["mem_limit_GB"]
+    monkeypatch.setattr(writer, "machine_memory_GB", lambda: 1.0)
+    log = []
+    with pytest.raises(_Stop):
+        generate(other, "unused", workers=1, scenarios=scs, log=log.append)
+    assert any("ВНИМАНИЕ" in m and "память машины" in m for m in log)
+
+
+def test_record_platform(smoke_dir):
+    df, _ = _read_shard(smoke_dir, 0)
+    info = json.loads(df["platform"].iloc[0])
+    assert set(info) == {"cpu", "machine", "system", "python", "numpy", "scipy"}
+    assert info["numpy"] == np.__version__
+
+
+def test_v1_pilot_matches_v1():
+    v1, pilot = load_spec(CFG / "dataset_v1.toml"), load_spec(CFG / "dataset_v1_pilot.toml")
+    for sec in set(v1) | set(pilot):
+        if sec in ("dataset", "distinguish"):
+            continue
+        assert v1.get(sec) == pilot.get(sec), sec
+    skip = ("n_plans", "control_fraction", "shard_size")
+    assert {k: v for k, v in v1["dataset"].items() if k not in skip} == \
+           {k: v for k, v in pilot["dataset"].items() if k not in skip}
+    assert len(scenarios(pilot)) == 294
