@@ -1,12 +1,16 @@
 """Запись сценария: прогон модели, сигналы и метки по веткам, оценка стоимости."""
+import functools
 import json
 import math
+import platform
 import re
+import subprocess
 import time
 import warnings
 from dataclasses import replace
 
 import numpy as np
+import scipy
 from scipy import signal
 
 from .. import __version__
@@ -199,6 +203,30 @@ def _env_labels(env, K):
     return out
 
 
+@functools.lru_cache(maxsize=1)
+def platform_info():
+    """Платформа расчёта: модель процессора, архитектура, ОС, версии Python, numpy, scipy (кэш на процесс).
+
+    Числа на x86 и ARM расходятся в последних знаках (FFT, BLAS), поэтому платформа пишется в каждую строку.
+    Ошибка определения модели процессора даёт пустую строку.
+    """
+    cpu = ""
+    system = platform.system()
+    try:
+        if system == "Linux":
+            with open("/proc/cpuinfo") as f:
+                cpu = next((ln.split(":", 1)[1].strip() for ln in f if ln.startswith("model name")), "")
+        elif system == "Darwin":
+            cpu = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True,
+                                 timeout=5, check=True).stdout.strip()
+        else:
+            cpu = platform.processor()
+    except (OSError, subprocess.SubprocessError, IndexError):
+        cpu = ""
+    return dict(cpu=cpu, machine=platform.machine(), system=system, python=platform.python_version(),
+                numpy=np.__version__, scipy=scipy.__version__)
+
+
 def make_record(sc):
     """Запись сценария: сигналы и спектры (по веткам) и таблица меток (по строке на ветку).
 
@@ -272,7 +300,8 @@ def make_record(sc):
             dc_A=float(np.mean(I)), evm_pct=_f(m["evm_pct"]), snr_evm_dB=_f(m["snr_evm_dB"]),
             evm_eq_pct=_f(m["evm_eq_pct"]), snr_eq_dB=_f(m["snr_eq_dB"]), ser=_f(m.get("ser")), ber_mc=_f(m["ber_mc"]),
             **_env_labels(env, K), nc_approx=",".join(slug(n) for n in noise_approx(nc_cfg, i, wdm=True, input_bw=True)),
-            lines_approx=bool(approx), sim_version=__version__, spec_hash=sc["spec_hash"])
+            lines_approx=bool(approx), sim_version=__version__, platform=json.dumps(platform_info(), sort_keys=True),
+            spec_hash=sc["spec_hash"])
         for nm in LINE_NAMES:
             row[line_col(nm)] = float(lines[nm][1])
         for nm in NC_NAMES:

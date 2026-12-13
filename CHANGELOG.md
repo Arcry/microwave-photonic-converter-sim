@@ -17,6 +17,8 @@ All notable changes to this project are documented in this file. The format foll
   deterministic scenario expansion from a TOML specification, per-scenario records (waveforms, spectra, symbols,
   analytic and noise labels), HDF5 and Parquet shards with atomic writes and resumable runs. Specifications:
   `configs/dataset_smoke.toml`, `dataset_pilot.toml`, `dataset_v1.toml`.
+- `configs/dataset_v1_pilot.toml` (small set with the `dataset_v1` distributions); per-row `platform` column (CPU model,
+  architecture, OS, Python, numpy, scipy).
 - Dataset labels: the C/I label is computed by `interference.ci_runs` (random noise off) for every scenario, with the
   `ci_dB`, `ci_aci_dB`, `ci_imd_dB`, `ci_lo_dB` columns and a `ci_note` column giving the reason for a NaN (`k1`, `c0`,
   `p0`, `aci_floor`, `split`); the envelope columns `env_ci_*` use the MZM2 response and are not capped at 100 dB. Control
@@ -39,6 +41,9 @@ All notable changes to this project are documented in this file. The format foll
 - `analytic.ci_envelope`: optional parameter `comps` applies the MZM2 frequency response to the carrier weights
   (default `None` keeps the previous numbers bit for bit).
 - The dataset worker pool uses the `spawn` start method.
+- `dataset_v1` values checked against ETSI EN 302 307-1, ITU RR Article 5 and component datasheets (Vπ 4.5 V,
+  responsivity 0.6 A/W, ER 25 dB, LO phase-noise offset −10 dB, linewidth up to 3 MHz, 250 scenarios per shard); the
+  memory warning threshold defaults to the machine memory (`mem_limit_GB` is an optional override).
 - `budget.noise_budget`: the LO phase-noise row uses the table profile from the configuration.
 - Zenodo DOI added to the README and `CITATION.cff`.
 - CI installs the `dataset` extra and runs pytest with a 600 s stack-dump timeout; the test configuration clears

@@ -153,12 +153,36 @@ def _run(fn, items, workers):
                 os.environ[k] = v
 
 
+def machine_memory_GB():
+    """Память машины, ГБ: физическая (`sysconf`) или лимит cgroup, если он меньше; `None`, если узнать не удалось.
+
+    В контейнере `sysconf` показывает память всего хоста, а не долю контейнера, поэтому на Linux
+    дополнительно читается лимит cgroup (v2: memory.max, значение «max» — лимита нет; v1: memory.limit_in_bytes).
+    Источник, который не прочитался (нет файла, ValueError, OSError), пропускается.
+    """
+    values = []
+    try:
+        values.append(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+    except (ValueError, OSError, AttributeError):
+        pass
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            text = Path(path).read_text().strip()
+            if text != "max":
+                values.append(int(text))
+        except (ValueError, OSError):
+            pass
+    values = [v for v in values if v > 0]
+    return min(values) / 1e9 if values else None
+
+
 def generate(spec, out, workers=6, limit=None, scenarios=None, log=print):
     """Генерация: сценарии спецификации (или явный список `scenarios`) -> куски `shard_size` сценариев.
 
     Готовые куски пропускаются (возобновление), при расхождении содержимого с ожидаемым — ValueError (`shard_done`).
     `limit` берёт только целые куски: неполный хвост куска не пишется (иначе остался бы «готовый» неполный кусок).
-    Печатает оценку времени и памяти, предупреждает, если workers × пик памяти больше `[estimate] mem_limit_GB`.
+    Печатает оценку времени и памяти, предупреждает, если workers × пик памяти больше порога:
+    `[estimate] mem_limit_GB`, если задан, иначе память машины (`machine_memory_GB`).
     Возвращает dict(shards, computed, skipped).
     """
     scs = expand(spec) if scenarios is None else list(scenarios)
@@ -174,11 +198,18 @@ def generate(spec, out, workers=6, limit=None, scenarios=None, log=print):
     pending = [sc for _, sh in todo for sc in sh]
     if pending:
         core_h, peak_gb = estimate(spec, pending)
-        log(f"оценка: {core_h:.1f} ядро-часов (~{core_h / max(workers, 1):.1f} ч при {workers} процессах), "
-            f"пик памяти сценария {peak_gb:.1f} ГБ")
-        if workers * peak_gb > spec["estimate"]["mem_limit_GB"]:
-            log(f"ВНИМАНИЕ: workers × пик памяти = {workers * peak_gb:.0f} ГБ больше "
-                f"{spec['estimate']['mem_limit_GB']} ГБ; уменьшите --workers")
+        mem_limit = spec["estimate"].get("mem_limit_GB")
+        mem_source = "[estimate] mem_limit_GB"
+        if mem_limit is None:
+            mem_limit, mem_source = machine_memory_GB(), "память машины"
+        text = (f"оценка: {core_h:.1f} ядро-часов (~{core_h / max(workers, 1):.1f} ч при {workers} процессах), "
+                f"пик памяти сценария {peak_gb:.1f} ГБ")
+        if mem_limit is not None:
+            text += f", порог памяти {mem_limit:.0f} ГБ ({mem_source})"
+        log(text)
+        if mem_limit is not None and workers * peak_gb > mem_limit:
+            log(f"ВНИМАНИЕ: workers × пик памяти = {workers * peak_gb:.0f} ГБ больше {mem_limit:.0f} ГБ ({mem_source}); "
+                f"уменьшите --workers")
     it = _run(make_record_safe, pending, workers)
     try:
         for n, sh in todo:
