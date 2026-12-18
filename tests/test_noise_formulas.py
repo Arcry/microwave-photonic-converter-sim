@@ -29,6 +29,11 @@ TOL_BUDGET = {"input C/N + NF": 1.0, "RIN + linewidth": 1.5, "PD shot + thermal"
 # усилитель +0,28 / +0,26, ASE -0,17 / -0,58 (ФД, усилитель и RIN — сигнал без АЧХ WDM, RIN ещё и шум)
 TOL_DIRECT = {"LO phase noise (synth)": 0.7, "RIN + linewidth": 2.0, "PD shot + thermal": 0.9,
               "amplifier after PD": 0.8, "EDFA ASE": 1.5}
+# прямой замер при bias2_err = 0,3 (router_realistic, wdm=True): RIN +0,30, ФД +0,23, усилитель +0,04, ASE -0,45;
+# допуски ×2-3 (усилитель 0,3 дБ — нижний предел допуска при замере около нуля; тест детерминирован: зерно из
+# router_realistic.toml (seed = 1)). При wdm=False RIN и ASE расходятся
+# до -2,01 и -1,44 дБ (неучтённая АЧХ WDM), поэтому тест идёт с wdm=True
+TOL_DIRECT_BIAS2 = {"RIN + linewidth": 0.9, "PD shot + thermal": 0.7, "amplifier after PD": 0.3, "EDFA ASE": 1.2}
 TOL_PHASE = 2e-10                   # рад, фазы линий поля (измерено до 7·10⁻¹¹, ×3)
 N_REC = 2 ** 20                     # длина записи, отсчётов
 NPERSEG = 2 ** 17                   # разрешение Welch ~ f_cut фазового шума
@@ -57,7 +62,7 @@ def direct_snr(cfg, sources):
     sps = resolve_sps(plan, sim)
     fs, rs = sps * sim.Rs * 1e9, sim.Rs * 1e9
     f_out = plan.line_info(0)[0]
-    base = Impairments(er_dB=ci.er_dB, bias_err=ci.bias_err, rx_power_dBm=ci.rx_power_dBm, loss_dB=ci.loss_dB,
+    base = Impairments(er_dB=ci.er_dB, bias_err=ci.bias_err, bias2_err=ci.bias2_err, rx_power_dBm=ci.rx_power_dBm, loss_dB=ci.loss_dB,
                        nf_lna_dB=ci.nf_lna_dB, g_lna_dB=ci.g_lna_dB, nf_driver_dB=ci.nf_driver_dB,
                        input_bw_factor=ci.input_bw_factor, edfa=ci.edfa, edfa_G_dB=ci.edfa_G_dB,
                        edfa_NF_dB=ci.edfa_NF_dB, edfa_lambda_nm=ci.edfa_lambda_nm, edfa_ase=False)
@@ -92,6 +97,22 @@ def test_noise_contributions_direct_router_realistic():
     formula = noise_contributions(cfg, 0)
     got = direct_snr(cfg, srcs)
     for n, tol in TOL_DIRECT.items():
+        assert formula[n] == pytest.approx(got[n], abs=tol), n
+
+
+def test_noise_contributions_bias2_direct():
+    """Против прямого замера шума в слоте при уходе МЦМ2 (bias2_err = 0,3; router_realistic, K = 4, quick)."""
+    cfg = quick(load_config("configs/router_realistic.toml"))
+    fc4 = (29.62, 29.87, 30.16, 30.53)
+    plan = replace(cfg.plan, carriers=tuple(replace(c, f_GHz=f) for c, f in zip(cfg.plan.carriers, fc4)))
+    cfg = replace(cfg, plan=plan, imp=replace(cfg.imp, bias2_err=0.3))
+    ci = cfg.imp
+    srcs = {"RIN + linewidth": dict(rin_dBHz=ci.rin_dBHz, linewidth_Hz=ci.linewidth_Hz),
+            "PD shot + thermal": dict(pd_noise=True), "amplifier after PD": dict(amp_nf_dB=ci.amp_nf_dB),
+            "EDFA ASE": dict(edfa=True, edfa_ase=True)}
+    formula = noise_contributions(cfg, 0, wdm=True)
+    got = direct_snr(cfg, srcs)
+    for n, tol in TOL_DIRECT_BIAS2.items():
         assert formula[n] == pytest.approx(got[n], abs=tol), n
 
 

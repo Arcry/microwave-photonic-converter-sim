@@ -264,6 +264,8 @@ def make_record(sc):
         nc_zeroed = abs(imp.bias2_err) <= BIAS2_NC_MAX and imp.bias2_err != 0
         nc_cfg = replace(cfg, imp=replace(imp, bias2_err=0.0)) if nc_zeroed else cfg
         nc = noise_contributions(nc_cfg, i, wdm=True, input_bw=True)
+        if abs(imp.bias2_err) > BIAS2_NC_MAX:    # поведение меток v1 сохранено; формулы при уходе МЦМ2 — версия после 1.1.0
+            nc = {n: (v if n == "input C/N + NF" else None) for n, v in nc.items()}
         if nc[LO_SYNTH] is not None:             # S_phi линейна по профилю: сдвиг профиля на L дБ меняет SNR на -L дБ
             nc[LO_SYNTH] -= sc["params"]["lo_offset_dB"]
         lines, approx = lines_multitone(sim.beta1, betas, k, fcs, plan.f_lo_GHz[i], plan.routes[i].sideband,

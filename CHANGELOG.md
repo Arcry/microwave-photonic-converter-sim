@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- `analytic.noise_contributions` now returns noise rows for an MZM2 bias offset (`bias2_err != 0`) instead of `None`;
+  the formulas are valid for offsets from 0 to +0.3 V_pi. Dataset labels are unchanged.
+
 ## [1.1.0] - 2026-12-05
 
 ### Added

@@ -496,8 +496,11 @@ def noise_contributions(cfg, i, wdm=False, input_bw=False):
         линий гетеродина, а не только фазовый шум самой полезной линии; спектр шума взвешен АЧХ МЦМ1 на боковых
         драйвера f_i +- d (множитель [|H(f_i+d)|^2 + |H(f_i-d)|^2]/(2|H(f_i)|^2));
       - 'drivers (OIP3, HD2)', 'bias drift (1 draw)': замкнутой формулы нет, значение None.
-    При bias2_err != 0 формул нет и для всех строк, где нужна амплитуда линии out (учёта cos 2d2 в
-    шумовых формулах нет): значение None; остаётся только 'input C/N + NF'.
+    Уход МЦМ2 (e2 = bias2_err, доля V_pi, 2 d2 = pi e2): A2 = 1 - kappa sin(Phi + 2 d2), Phi = 2 sum b_k sin th_k;
+    <A2> = 1 - kappa sin(pi e2) prod J0(2 b_k); <A2^2> = 1 - 2 kappa sin(pi e2) prod J0(2 b_k) +
+    kappa^2/2 [1 - cos(2 pi e2) prod J0(4 b_k)]; амплитуда линии out и продуктов нечётного порядка умножается на
+    cos(pi e2) (`lines_multitone`, `multitone_products`); входной шум проходит тот же малосигнальный коэффициент,
+    что и сигнал, поэтому 'input C/N + NF' от e2 не зависит.
     Среднее <I> и <I^2> — по независимым фазам гетеродина и тонов (многотоновое приближение). Входной
     шум считается без учёта нелинейности МЦМ2 для шума; выходного BPF в формулах нет (как в бюджете).
     wdm=True — АЧХ WDM в формулах RIN и ASE по линиям оптического поля (`field_lines`): шум RIN —
@@ -506,7 +509,7 @@ def noise_contributions(cfg, i, wdm=False, input_bw=False):
     интегралом |H(nu)|^2 |H(nu + F)|^2 вместо f_s (`_ase_wdm`); амплитуда линии out у RIN, ASE и усилителя умножается
     на отношение |sum S_a* S_b| с АЧХ WDM и без неё по парам линий поля (`_out_wdm_factor`; нет подходящих пар —
     ValueError); у ФД и фазового шума — нет (у ФД среднее I_dc остаётся без АЧХ WDM, и множитель ухудшает согласие с
-    эталоном: F4 +0,06 -> -0,40 дБ; у фазового шума его шум WDM тоже ослабляет, формулы нет). Только при bias2_err = 0.
+    эталоном: F4 +0,06 -> -0,40 дБ; у фазового шума его шум WDM тоже ослабляет, формулы нет).
     wdm=False — прежние числа.
     input_bw=True — поправка входного BPF к 'input C/N + NF' (`_input_bw`): фильтр ослабляет край спектра крайней несущей, и
     искажение сигнала (ISI) становится ошибкой; SNR^-1 = w 10^(-C/N_eff/10) + D. Только для импульса rrc. input_bw=False
@@ -526,7 +529,7 @@ def noise_contributions(cfg, i, wdm=False, input_bw=False):
     betas = list(sim.beta_m * a)
     fcs = [c.f_GHz for c in plan.carriers]
     fi, side = plan.f_lo_GHz[i], plan.routes[i].sideband
-    e1 = imp.bias1_of(i)                                       # уход МЦМ2 в формулах шума не учитывается
+    e1 = imp.bias1_of(i)                                       # уход МЦМ1 по ветке; уход МЦМ2 (e2) — ниже
     kap = _mzm_kappa(imp.er_dB)
     rs = sim.Rs * 1e9
     Q = 1.602176634e-19
@@ -539,12 +542,14 @@ def noise_contributions(cfg, i, wdm=False, input_bw=False):
     bk = [b * np.abs(comps.mzm2_rf.H(np.array([f * 1e9])))[0] for b, f in zip(betas, fcs)]
     c1 = np.cos(np.pi * e1)
     pj04 = float(np.prod([jv(0, 4 * b) for b in bk]))
+    pj02 = float(np.prod([jv(0, 2 * b) for b in bk]))
+    e2 = imp.bias2_err
     A1m = 1 - kap * c1 * jv(0, 2 * b1)
-    A2m = 1.0                                              # среднее A2 равно 1 только при bias2_err = 0 (иначе строки — None)
+    A2m = 1 - kap * np.sin(np.pi * e2) * pj02              # <A2> = 1 - kappa sin(pi e2) prod J0(2 b_k); при e2 = 0 равно 1
     A1sq = 1 - 2 * kap * c1 * jv(0, 2 * b1) + kap ** 2 / 2 * (1 + np.cos(2 * np.pi * e1) * jv(0, 4 * b1))
-    A2sq = 1 + kap ** 2 / 2 * (1 - pj04)
+    A2sq = 1 - 2 * kap * np.sin(np.pi * e2) * pj02 + kap ** 2 / 2 * (1 - np.cos(2 * np.pi * e2) * pj04)
     comps_nopd = replace(comps, pd=Response())
-    amp, _ = lines_multitone(sim.beta1, betas, k, fcs, fi, side, e1, comps=comps_nopd)
+    amp, _ = lines_multitone(sim.beta1, betas, k, fcs, fi, side, e1, e2, comps=comps_nopd)
     amp_out = amp["out"][1] * kap * kap                    # ER: гармоники обеих МЦМ умножаются на kappa
     f_out = plan.line_info(i)[0]
     h_pd = float(np.abs(comps.pd.H(np.array([f_out * 1e9])))[0])
@@ -558,7 +563,7 @@ def noise_contributions(cfg, i, wdm=False, input_bw=False):
         ks = 1.0 if imp.rx_power_dBm is None else 1e-3 * 10 ** (imp.rx_power_dBm / 10) / pm
         return sim.R * P0 * lg * ks / 4, ks * pm, ks
 
-    fl = field_lines(cfg, i) if wdm and imp.bias2_err == 0 else None
+    fl = field_lines(cfg, i) if wdm else None
     # АЧХ WDM в амплитуде линии out (RIN, ASE, усилитель); у ФД (I_dc без WDM) и фазового шума не применяется
     w_out = _out_wdm_factor(fl, k, side) if fl is not None else 1.0
 
@@ -576,11 +581,6 @@ def noise_contributions(cfg, i, wdm=False, input_bw=False):
         w_bw, d_bw = _input_bw(plan, sim, imp, k, resolve_sps(plan, sim) * rs)
         cn_k = -10 * np.log10(w_bw * 10 ** (-cn_k / 10) + d_bw)
     out = {"input C/N + NF": float(cn_k)}
-    if imp.bias2_err != 0:                                 # формул с cos 2d2 нет: строки, зависящие от амплитуды линии, — None
-        out.update({n: None for n in ("RIN + linewidth", "PD shot + thermal", "amplifier after PD", "EDFA ASE",
-                                      "LO phase noise (synth)", "LO phase noise (DVB-S2, ref.)",
-                                      "drivers (OIP3, HD2)", "bias drift (1 draw)")})
-        return out
     f_out_Hz = f_out * 1e9
     rin_mult = A1sq * A2sq if not wdm else _rin_wdm_sum(fl, comps.wdm, f_out_Hz)
     out["RIN + linewidth"] = snr(10 ** (rin / 10) * U ** 2 * rin_mult, U)
@@ -593,7 +593,7 @@ def noise_contributions(cfg, i, wdm=False, input_bw=False):
     w_ss, f_ss = (1.0, fs) if not wdm else _ase_wdm(fl, comps.wdm, f_out_Hz, fs)
     out["EDFA ASE"] = snr(4 * sim.R ** 2 * (Pme * kse * n_a * w_ss + n_a ** 2 * f_ss * kse ** 2), Ue)
     f_cut = rs / sim.n_sym
-    prods = multitone_products(b1, bk, fcs, e1)
+    prods = multitone_products(b1, bk, fcs, e1, e2)
     lo_lines = []
     for n in (1, 2, 3, 4):
         c_lo = 2 * abs(jv(n, 2 * b1)) * kap * (abs(np.sin(np.pi * e1)) if n % 2 else abs(c1))
