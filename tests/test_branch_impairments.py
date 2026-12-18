@@ -117,14 +117,18 @@ def test_config_parse_errors_name_key():
             load_config(text=text.replace(old, new))
 
 
-def test_noise_contributions_bias2_none_and_check():
-    """При bias2_err != 0 строки шума по амплитуде линии — None (кроме входного C/N); короткий список — ValueError."""
+def test_noise_contributions_bias2_finite_and_check():
+    """При bias2_err = 0,02 строка входного C/N равна базовой, None только у drivers и bias drift; короткий список — ValueError."""
     cfg = load_config(CFG / "router_realistic.toml")
     base = noise_contributions(cfg, 0)
     got = noise_contributions(replace(cfg, imp=replace(cfg.imp, bias2_err=0.02)), 0)
     assert got["input C/N + NF"] == base["input C/N + NF"]
-    assert all(v is None for n, v in got.items() if n != "input C/N + NF")
-    assert all(base[n] is not None for n in got if n not in ("drivers (OIP3, HD2)", "bias drift (1 draw)"))
+    nones = ("drivers (OIP3, HD2)", "bias drift (1 draw)")
+    assert all(got[n] is None for n in nones)
+    # сдвиг строк идёт через ⟨A₂⟩ = 1 − κ·sin(πe₂)·ΠJ₀(2b_k): замер до 0,38 дБ (RIN), допуск 0,5 дБ
+    for n, v in got.items():
+        if n not in nones:
+            assert np.isfinite(v) and abs(v - base[n]) <= 0.5, n
     for imp in (replace(cfg.imp, bias_err=(0.0, 0.01)), replace(cfg.imp, laser_dP_dB=(1.0,))):
         with pytest.raises(ValueError, match="веток"):
             noise_contributions(replace(cfg, imp=imp), 0)
