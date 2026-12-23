@@ -72,7 +72,9 @@ Constraints:
 
 This is anomaly detection with labels that come for free from the simulator. In this architecture
 a bias drift barely affects link quality, so diagnosis is treated as a benchmark task on wideband
-spectra rather than as an on-board control loop.
+spectra rather than as an on-board control loop. We also measured the accuracy headroom before
+training any network: a classical fit with the simulator in the loop comes close to our reference
+estimator, so here a network is of interest for speed rather than accuracy.
 
 ### 6. Open dataset and benchmark
 
